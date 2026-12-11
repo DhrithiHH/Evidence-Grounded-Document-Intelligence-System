@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: evidence-grounded-document-intelligence
+    runtime: python
+    buildCommand: pip install -e ".[embed,pdf]"
+    startCommand: uvicorn evidence_grounded_doc_rag.api.app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: LUMEN_EMBEDDER
+        value: fastembed
+      - key: LUMEN_STORE
+        value: memory
+      - key: LUMEN_SEED_SAMPLE
+        value: "0"
+      - key: GROQ_BASE_URL
+        value: https://api.groq.com/openai/v1
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_CHAT_MODEL
+        sync: false
+      - key: ADMIN_KEY
+        sync: false
