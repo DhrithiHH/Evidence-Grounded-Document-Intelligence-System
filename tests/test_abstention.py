@@ -9,7 +9,14 @@ from fastapi.testclient import TestClient
 from evidence_grounded_doc_rag import config, llm
 from evidence_grounded_doc_rag.embeddings import HashingEmbedder, get_embedder
 from evidence_grounded_doc_rag.engine import RagEngine
-from evidence_grounded_doc_rag.eval.abstention import ScoredCase, auroc, best_threshold, calibrate, outcome, split
+from evidence_grounded_doc_rag.eval.abstention import (
+    ScoredCase,
+    auroc,
+    best_threshold,
+    calibrate,
+    outcome,
+    split,
+)
 from evidence_grounded_doc_rag.retrieval import Retriever
 from evidence_grounded_doc_rag.store import VectorStore
 
@@ -163,10 +170,32 @@ def test_outcome_rates():
         _case("e", False, 0.6),  # wrongly answered
     ]
     o = outcome(scored, 0.5)
+    assert o["threshold"] == 0.5
+    assert o["abstention_enabled"] is True
     assert o["refusal_rate_unanswerable"] == 0.5
     assert o["false_refusal_rate"] == pytest.approx(1 / 3)
     assert o["answered_with_evidence"] == pytest.approx(1 / 3)
     assert o["correct_outcome_rate"] == pytest.approx(2 / 5)
+
+
+def test_no_abstention_outcome_disables_refusals_and_is_strict_json():
+    scored = [
+        _case("a", True, 0.9, hit=True),
+        _case("b", True, float("-inf"), hit=True),  # e.g. gated earlier, still not refused here
+        _case("c", True, 0.1, hit=False),
+        _case("d", False, float("-inf")),
+        _case("e", False, 0.9),
+    ]
+    for sentinel in (None, float("-inf")):
+        o = outcome(scored, sentinel)
+        assert o["threshold"] is None
+        assert o["abstention_enabled"] is False
+        assert o["refusal_rate_unanswerable"] == 0.0
+        assert o["false_refusal_rate"] == 0.0
+        assert o["answered_with_evidence"] == pytest.approx(2 / 3)
+        assert o["correct_outcome_rate"] == pytest.approx(2 / 5)
+        payload = json.dumps(o, allow_nan=False)
+        assert "-Infinity" not in payload
 
 
 def test_best_threshold_separates_classes():
@@ -183,6 +212,19 @@ def test_split_is_stratified_and_deterministic():
     assert sum(not s.answerable for s in dev) == sum(not s.answerable for s in test) == 5
     report = calibrate(scored)
     assert report["n_test"] == 20 and "test" in report
+    assert report["test"]["abstention_enabled"] is True
+    assert report["conservative"]["test"]["abstention_enabled"] is True
+    assert report["no_abstention_test"]["threshold"] is None
+    assert report["no_abstention_test"]["abstention_enabled"] is False
+    assert report["no_abstention_test"]["refusal_rate_unanswerable"] == 0.0
+    assert report["no_abstention_test"]["false_refusal_rate"] == 0.0
+
+    def _reject_nonstandard(constant):
+        raise ValueError(f"Non-standard JSON constant: {constant}")
+
+    strict_json = json.dumps(report, allow_nan=False)
+    parsed = json.loads(strict_json, parse_constant=_reject_nonstandard)
+    assert parsed["no_abstention_test"]["threshold"] is None
 
 
 def test_claim_diagnostics_apply_the_threshold(engine):

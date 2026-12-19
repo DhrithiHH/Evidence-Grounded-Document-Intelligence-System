@@ -15,6 +15,7 @@ ranking logic and the eval harness without network access.
 from __future__ import annotations
 
 import hashlib
+import importlib
 import re
 from functools import lru_cache
 from typing import Protocol
@@ -95,7 +96,7 @@ class FastEmbedEmbedder:
 
     def __init__(self, model_name: str = "BAAI/bge-small-en-v1.5") -> None:
         try:
-            from fastembed import TextEmbedding
+            text_embedding_cls = importlib.import_module("fastembed").TextEmbedding
         except ImportError as e:
             raise ImportError(
                 "fastembed is required for LUMEN_EMBEDDER=fastembed. "
@@ -103,7 +104,7 @@ class FastEmbedEmbedder:
             ) from e
 
         self.model_name = model_name
-        self._model = TextEmbedding(model_name=model_name)
+        self._model = text_embedding_cls(model_name=model_name)
         self.dim = int(self._model.embedding_size)
 
     def embed(self, texts: list[str]) -> np.ndarray:

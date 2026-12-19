@@ -1,6 +1,6 @@
 # Eval set v2
 
-A harder retrieval benchmark for Lumen RAG. It exists because the original set
+A harder retrieval benchmark for Evidence Intelligence. It exists because the original set
 (`data/eval.jsonl`, 7 documents, 19 questions) is saturated: with `k=5` the
 retriever returns 5 of the 7 documents, so recall is about 1.0 for any
 configuration and cannot show an improvement.

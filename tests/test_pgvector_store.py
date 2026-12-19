@@ -1,6 +1,6 @@
 """pgvector adapter against a real Postgres. Skipped unless LUMEN_TEST_PG_DSN is set.
 
-Locally:  docker compose up -d db
+Locally: point ``LUMEN_TEST_PG_DSN`` at a PostgreSQL instance with pgvector enabled.
           LUMEN_TEST_PG_DSN=postgresql://lumen:lumen@localhost:5432/lumen pytest -m pgvector
 CI runs these against a pgvector service container.
 """

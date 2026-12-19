@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import importlib
-import json
 import sys
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
@@ -124,7 +124,7 @@ def test_groq_stream_handles_empty_choices_chunk(monkeypatch):
         (RuntimeError("raw backend failure with gsk-secret"), "temporarily unavailable"),
     ],
 )
-def test_provider_errors_never_leak_secrets(monkeypatch, exc, expected_fragment):
+def test_provider_errors_never_leak_secrets(exc, expected_fragment):
     class FakeStatusError(Exception):
         def __init__(self, code):
             super().__init__("bearer gsk-secret-key")
@@ -145,7 +145,6 @@ def test_vector_store_utf8_persistence_roundtrip(tmp_path):
         text="Leave policy → up to 30 days — paid annually.",
         metadata={"source": "policy.md"},
     )
-    import numpy as np
 
     vec = np.array([[0.5, 0.5, 0.5, 0.5]], dtype=np.float32)
     store.add([chunk], vec)

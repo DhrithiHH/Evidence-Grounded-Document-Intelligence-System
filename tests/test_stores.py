@@ -4,12 +4,12 @@ import sys
 import numpy as np
 import pytest
 
-from lumen_rag import config
-from lumen_rag.embeddings import get_embedder
-from lumen_rag.engine import RagEngine
-from lumen_rag.pgvector_store import PgVectorStore, _vector_literal
-from lumen_rag.retrieval import Retriever
-from lumen_rag.store import Chunk, ScoredChunk, VectorStore, get_store
+from evidence_grounded_doc_rag import config
+from evidence_grounded_doc_rag.embeddings import get_embedder
+from evidence_grounded_doc_rag.engine import RagEngine
+from evidence_grounded_doc_rag.pgvector_store import PgVectorStore, _vector_literal
+from evidence_grounded_doc_rag.retrieval import Retriever
+from evidence_grounded_doc_rag.store import Chunk, ScoredChunk, VectorStore, get_store
 
 
 class MinimalStore:
@@ -53,7 +53,7 @@ def test_memory_store_exposes_chunks_and_dim():
 
 def test_retriever_works_with_any_store_that_implements_the_interface():
     engine_store = MinimalStore(dim=get_embedder().dim)
-    from lumen_rag.ingestion.pipeline import ingest_documents
+    from evidence_grounded_doc_rag.ingestion.pipeline import ingest_documents
 
     ingest_documents(DOCS, store=engine_store, embedder=get_embedder(), chunk_size=50, overlap=0)
     retriever = Retriever(engine_store, get_embedder(), reranker=None)
@@ -90,7 +90,7 @@ def test_get_store_selects_the_backend(monkeypatch):
 def test_engine_load_reconnects_instead_of_reading_files_for_database_stores(monkeypatch, tmp_path):
     sentinel = MinimalStore(dim=get_embedder().dim)
     monkeypatch.setattr(config.settings, "store", "pgvector", raising=False)
-    monkeypatch.setattr("lumen_rag.engine.get_store", lambda dim: sentinel)
+    monkeypatch.setattr("evidence_grounded_doc_rag.engine.get_store", lambda dim: sentinel)
     engine = RagEngine.load(tmp_path / "does-not-exist")
     assert engine.store is sentinel
 
@@ -112,7 +112,7 @@ def test_pgvector_validates_other_arguments_before_connecting():
 
 def test_pgvector_explains_the_missing_driver(monkeypatch):
     monkeypatch.setitem(sys.modules, "psycopg", None)  # makes `import psycopg` raise ImportError
-    with pytest.raises(ImportError, match=r"lumen-rag\[pgvector\]"):
+    with pytest.raises(ImportError, match=r"\.\[pgvector\]"):
         PgVectorStore("postgresql://nowhere", dim=8)
 
 

@@ -1,6 +1,6 @@
 # Case study: what chunking and hybrid retrieval actually buy you
 
-Lumen ships an eval harness (`lumen_rag/eval/`) specifically so claims like
+Evidence Intelligence ships an eval harness (`evidence_grounded_doc_rag/eval/`) specifically so claims like
 "chunking helps" or "hybrid retrieval helps" don't have to stay vibes. This
 is the measurement behind the numbers in the README.
 
@@ -17,7 +17,7 @@ is the measurement behind the numbers in the README.
 - **Embedder**: the offline deterministic `HashingEmbedder` (bag-of-words
   feature hashing, L2-normalised) — no API key, fully reproducible, what CI
   and the hosted demo run by default.
-- **Metric**: `lumen_rag.eval.harness.evaluate`, doc-level (chunk hits are
+- **Metric**: `evidence_grounded_doc_rag.eval.harness.evaluate`, doc-level (chunk hits are
   collapsed to unique parent documents before scoring), k=5.
 - **Reproduce**: `python scripts/benchmark.py`
 

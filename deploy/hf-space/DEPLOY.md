@@ -2,8 +2,8 @@
 
 The live Space is a **Gradio** app (`deploy/hf-space/gradio_app.py`, copied to
 `app.py` on push), not the FastAPI server used locally — a separate,
-simpler front-end so the free-tier CPU/ZeroGPU Space needs no Docker image.
-Any fix made to `lumen_rag/api/app.py` (the FastAPI app) does **not** apply
+simpler front-end so the free-tier CPU/ZeroGPU Space uses its native runtime.
+Any fix made to `evidence_grounded_doc_rag/api/app.py` (the FastAPI app) does **not** apply
 to the deployed Space unless the equivalent change is also made here.
 
 `deploy/hf-space/README.md` (Space config via YAML frontmatter) and
@@ -14,7 +14,7 @@ in on a staged copy without touching the real top-level README/requirements.
 
 1. Create the Space: https://huggingface.co/new-space
    - Owner: your HF username/org (e.g. `WickTech`)
-   - Name: `lumen-rag`
+   - Name: `evidence-grounded-document-intelligence`
    - SDK: **Gradio**
    - Visibility: Public
 2. Authenticate locally: `hf auth login` (needs a token with **write**

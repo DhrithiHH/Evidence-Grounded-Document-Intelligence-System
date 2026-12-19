@@ -3,7 +3,11 @@ from evidence_grounded_doc_rag import config
 from evidence_grounded_doc_rag.embeddings import HashingEmbedder
 from evidence_grounded_doc_rag.engine import RagEngine
 from evidence_grounded_doc_rag.ingestion.chunker import chunk_text
-from evidence_grounded_doc_rag.ingestion.context import chunk_headers, contextual_text, document_title
+from evidence_grounded_doc_rag.ingestion.context import (
+    chunk_headers,
+    contextual_text,
+    document_title,
+)
 from evidence_grounded_doc_rag.ingestion.pipeline import ingest_documents
 from evidence_grounded_doc_rag.retrieval.bm25 import BM25Index
 from evidence_grounded_doc_rag.store import VectorStore

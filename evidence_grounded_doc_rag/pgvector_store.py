@@ -23,7 +23,7 @@ import numpy as np
 from .store import Chunk, ScoredChunk
 
 if TYPE_CHECKING:  # annotation only; pydantic already depends on typing_extensions
-    from typing_extensions import Self
+    from typing import Self
 
 # Up to 40 characters so derived index names (e.g. <table>_embedding_hnsw) fit in 63.
 _IDENTIFIER_RE = re.compile(r"^[a-z_][a-z0-9_]{0,39}$")

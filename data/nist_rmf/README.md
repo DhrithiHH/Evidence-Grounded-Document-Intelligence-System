@@ -5,7 +5,7 @@
 
 - `eval.jsonl`: one row per question, `{"question", "evidence": [...]}`. `evidence` lists verbatim
   spans of the document; a retrieved chunk counts as relevant when it contains one of them.
-  Scored by `lumen_rag.eval.evidence` (hit@k, MRR).
+  Scored by `evidence_grounded_doc_rag.eval.evidence` (hit@k, MRR).
 - The PDF itself is not stored here. `scripts/real_pdf_check.py --retrieval` downloads it
   from nvlpubs.nist.gov. It is a work of the US federal government and not subject to copyright
   in the United States.

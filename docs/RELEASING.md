@@ -28,13 +28,13 @@ upload claims it, so register it before anyone else does.
 
 ## Releasing a version
 
-1. Update `__version__` in `lumen_rag/__init__.py` and the `CHANGELOG.md` heading (replace *unreleased*
+1. Update `__version__` in `evidence_grounded_doc_rag/__init__.py` and the `CHANGELOG.md` heading (replace *unreleased*
    with the date).
 2. Open a PR; make sure CI, the PR eval report and Security are green; merge.
 3. Run the workflow's build and smoke test without publishing: *Actions → Release → Run workflow*
    (the `workflow_dispatch` path builds, runs `twine check`, and installs the wheel in a clean virtualenv).
 4. Create the release: *Releases → Draft a new release*, tag `vX.Y.Z` on `master`, publish.
-   The workflow refuses to run if the tag does not match `lumen_rag.__version__`.
+   The workflow refuses to run if the tag does not match `evidence_grounded_doc_rag.__version__`.
 5. Approve the `pypi` environment when GitHub asks. Verify:
    ```bash
    python -m venv /tmp/v && /tmp/v/bin/pip install lumen-rag && /tmp/v/bin/lumen --help
@@ -50,7 +50,7 @@ upload claims it, so register it before anyone else does.
 
 ## What the workflow checks
 
-- Tag equals `lumen_rag.__version__`.
+- Tag equals `evidence_grounded_doc_rag.__version__`.
 - `twine check` accepts the metadata and README.
 - The wheel installs into a clean virtualenv away from the checkout, `lumen --help` runs, and a one-document
   ingest + query returns a citation.

@@ -13,6 +13,7 @@ new client (and a new TLS handshake) for every request.
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from functools import lru_cache
@@ -82,12 +83,48 @@ def _messages(question: str, chunks: list[ScoredChunk]) -> list[dict]:
     ]
 
 
-def _offline_text(chunks: list[ScoredChunk], reading: Reading | None = None) -> str:
+_WORD_RE = re.compile(r"[a-z0-9]+")
+_SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
+_QUERY_STOP_WORDS = frozenset({"a", "an", "and", "are", "for", "how", "is", "of", "the", "to", "what", "when", "where", "who"})
+
+
+def _terms(text: str) -> set[str]:
+    """Small deterministic normalizer for the no-model extractive fallback."""
+    return {word.rstrip("s") for word in _WORD_RE.findall(text.lower()) if word not in _QUERY_STOP_WORDS}
+
+
+def _offline_text(question: str, chunks: list[ScoredChunk], reading: Reading | None = None) -> str:
     # With a reader, answer with the sentence holding the extracted span.
     if reading is not None and reading.sentence and reading.chunk_index is not None:
         return f"(offline extractive answer) {reading.sentence} [{reading.chunk_index + 1}]"
-    # Otherwise surface the best passages with markers.
-    body = " ".join(f"{c.chunk.text} [{i + 1}]" for i, c in enumerate(chunks[:2]))
+    # A short retrieved passage often contains an answer and its essential
+    # qualifier in adjacent sentences (for example, an MFA rule and its
+    # exception). Keep that small source intact rather than dropping evidence.
+    if len(_WORD_RE.findall(chunks[0].chunk.text)) <= 40:
+        return f"(offline extractive answer) {chunks[0].chunk.text} [1]"
+    # Without a reader, select the highest lexical-overlap sentences from the
+    # retrieved evidence instead of dumping whole chunks into the UI. This is
+    # deliberately extractive: it cannot invent a fact beyond a source passage.
+    query_terms = _terms(question)
+    candidates: list[tuple[int, float, int, str]] = []
+    for chunk_index, scored in enumerate(chunks):
+        for sentence in _SENTENCE_RE.split(scored.chunk.text):
+            sentence = sentence.strip()
+            if not sentence:
+                continue
+            overlap = len(query_terms & _terms(sentence))
+            candidates.append((overlap, scored.score, chunk_index, sentence))
+    if not candidates:
+        return f"(offline extractive answer) {chunks[0].chunk.text} [1]"
+    candidates.sort(key=lambda row: (row[0], row[1], -len(row[3])), reverse=True)
+    selected: list[tuple[int, str]] = []
+    for _, _, chunk_index, sentence in candidates:
+        if any(sentence == existing for _, existing in selected):
+            continue
+        selected.append((chunk_index, sentence))
+        if len(selected) == 2:
+            break
+    body = " ".join(f"{sentence} [{chunk_index + 1}]" for chunk_index, sentence in selected)
     return f"(offline extractive answer) {body}"
 
 
@@ -150,7 +187,7 @@ def answer(question: str, chunks: list[ScoredChunk], reading: Reading | None = N
         "lumen.answer", **{"lumen.offline": settings.offline, "lumen.context_chunks": len(chunks)}
     ) as span:
         if settings.offline:
-            text = _offline_text(chunks, reading)
+            text = _offline_text(question, chunks, reading)
         else:
             span.set_attribute("gen_ai.request.model", settings.groq_chat_model)
             try:
@@ -176,7 +213,7 @@ async def answer_async(question: str, chunks: list[ScoredChunk], reading: Readin
         "lumen.answer", **{"lumen.offline": settings.offline, "lumen.context_chunks": len(chunks)}
     ) as span:
         if settings.offline:
-            text = _offline_text(chunks, reading)
+            text = _offline_text(question, chunks, reading)
         else:
             span.set_attribute("gen_ai.request.model", settings.groq_chat_model)
             try:
@@ -208,7 +245,7 @@ def answer_stream(
     citations = _citations(chunks)
 
     if settings.offline:
-        for word in _offline_text(chunks, reading).split(" "):
+        for word in _offline_text(question, chunks, reading).split(" "):
             yield (word + " ", None)
         yield ("", citations)
         return
@@ -244,7 +281,7 @@ async def answer_stream_async(
     n_chars = 0
     try:
         if settings.offline:
-            for word in _offline_text(chunks, reading).split(" "):
+            for word in _offline_text(question, chunks, reading).split(" "):
                 n_chars += len(word) + 1
                 yield (word + " ", None)
                 await asyncio.sleep(0)  # let other requests run between tokens

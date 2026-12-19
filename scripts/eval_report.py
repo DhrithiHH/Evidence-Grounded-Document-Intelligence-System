@@ -197,7 +197,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "run":
         result = run_benchmark(Path(args.root), k=args.k)
-        Path(args.out).write_text(json.dumps(result, indent=2), encoding="utf-8")
+        Path(args.out).write_text(json.dumps(result, indent=2, allow_nan=False), encoding="utf-8")
         print(f"wrote {args.out} ({result['n_cases']} answerable cases)")
         return 0
 

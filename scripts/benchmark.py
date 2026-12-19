@@ -50,7 +50,13 @@ sys.path.insert(0, str(ROOT))
 
 from evidence_grounded_doc_rag.embeddings import FastEmbedEmbedder, HashingEmbedder, OpenAIEmbedder
 from evidence_grounded_doc_rag.eval import evaluate
-from evidence_grounded_doc_rag.eval.abstention import calibrate, gate_together, outcome, score_cases, split
+from evidence_grounded_doc_rag.eval.abstention import (
+    calibrate,
+    gate_together,
+    outcome,
+    score_cases,
+    split,
+)
 from evidence_grounded_doc_rag.eval.harness import load_cases
 from evidence_grounded_doc_rag.ingestion.loaders import _LOADERS, load_file
 from evidence_grounded_doc_rag.ingestion.pipeline import ingest_documents
@@ -312,7 +318,9 @@ def main() -> None:
                 "answerability": reader_section,
             },
             indent=2,
-        )
+            allow_nan=False,
+        ),
+        encoding="utf-8",
     )
     print(f"\nWrote {out}")
 

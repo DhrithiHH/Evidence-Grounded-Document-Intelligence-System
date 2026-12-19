@@ -12,7 +12,7 @@ python scripts/validate_eval_set.py                         # eval set v2 consis
 python scripts/eval_report.py run --root . --out head.json  # v2 metrics, same as the PR bot
 ```
 
-CI runs on Python 3.10 & 3.12: lint → pytest → `check_eval.py` (enforces recall@k ≥ 0.80, hit\_rate ≥ 0.80, mrr ≥ 0.70). The build fails if scores drop.
+CI runs on Python 3.11 & 3.12: lint → pytest → `check_eval.py` (enforces recall@k ≥ 0.80, hit\_rate ≥ 0.80, mrr ≥ 0.70). The build fails if scores drop.
 
 ### PR eval report
 

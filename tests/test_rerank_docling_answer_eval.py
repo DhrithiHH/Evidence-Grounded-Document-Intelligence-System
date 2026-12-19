@@ -9,18 +9,18 @@ import types
 
 import pytest
 
-from lumen_rag import config
-from lumen_rag.engine import RagEngine
-from lumen_rag.eval.answer_quality import (
+from evidence_grounded_doc_rag import config
+from evidence_grounded_doc_rag.engine import RagEngine
+from evidence_grounded_doc_rag.eval.answer_quality import (
     AnswerEvalReport,
     AnswerSample,
     MetricResult,
     evaluate_answers,
 )
-from lumen_rag.eval.harness import EvalCase, load_cases
-from lumen_rag.ingestion import loaders
-from lumen_rag.retrieval import Retriever, rerank
-from lumen_rag.store import ScoredChunk
+from evidence_grounded_doc_rag.eval.harness import EvalCase, load_cases
+from evidence_grounded_doc_rag.ingestion import loaders
+from evidence_grounded_doc_rag.retrieval import Retriever, rerank
+from evidence_grounded_doc_rag.store import ScoredChunk
 
 DOCS = [
     {"id": "deploys", "text": "We deploy to production every weekday at 4pm using blue-green."},
@@ -159,7 +159,7 @@ def test_pptx_without_docling_gives_install_hint(tmp_path, monkeypatch):
     loaders._docling_converter.cache_clear()
     deck = tmp_path / "deck.pptx"
     deck.write_bytes(b"not really a pptx")
-    with pytest.raises(ImportError, match=r"lumen-rag\[docling\]"):
+    with pytest.raises(ImportError, match=r"\.\[docling\]"):
         loaders.load_file(deck)
     loaders._docling_converter.cache_clear()
 

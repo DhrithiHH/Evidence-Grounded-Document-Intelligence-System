@@ -11,7 +11,7 @@ name: Eval report
 on:
   pull_request:
     paths:
-      - "lumen_rag/**"
+      - "evidence_grounded_doc_rag/**"
       - "scripts/eval_report.py"
       - "data/eval_v2/**"
       - "pyproject.toml"

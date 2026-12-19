@@ -24,7 +24,7 @@ report `abstained` and `confidence`. Unset, nothing changes.
 
 **How the threshold was chosen.** 63 of the 216 v2 questions are unanswerable; 40 of them are
 *near misses*, on-topic for a real document but asking for a fact it does not contain.
-`lumen_rag.eval.abstention` splits the set in half (stratified, deterministic), picks thresholds on
+`evidence_grounded_doc_rag.eval.abstention` splits the set in half (stratified, deterministic), picks thresholds on
 one half and reports them on the other, so the numbers below are not tuned on their own test data.
 
 Held-out half (107 questions, 31 unanswerable), bge-small, vector mode:

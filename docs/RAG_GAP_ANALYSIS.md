@@ -41,7 +41,7 @@ Gaps 6 to 8 and 10 to 15 are unchanged.
 - Hybrid retrieval (vector, BM25, RRF), optional cross-encoder reranking, Docling layout parsing.
 - Offline-deterministic evaluation: recall, MRR, nDCG, per-category metrics, a 176-question v2 set.
 - A CI gate and a PR comment that shows metric deltas, claim-level attribution (retrieval vs generation), DeepEval judging.
-- pgvector store with namespaces, async API, SSE streaming, OpenTelemetry tracing, rate limiting, a load test, Docker, a hosted HF demo, a changelog and a release workflow.
+- pgvector store with namespaces, async API, SSE streaming, OpenTelemetry tracing, rate limiting, a load test, a hosted demo, a changelog and a release workflow.
 - Honest reporting: the README publishes a correction where earlier numbers were wrong, and says hybrid underperforms BM25 on the offline embedder. Reviewers read this as maturity.
 
 ## 3. Gaps, ranked by recruiter impact
@@ -53,7 +53,7 @@ Gaps 6 to 8 and 10 to 15 are unchanged.
 4. **No LLM-generated answer results in the README.** Offline mode is extractive. Show faithfulness, relevancy and context metrics (the DeepEval path exists) on a real model, with cost and latency per query.
 
 **Medium**
-5. **No query-side intelligence.** No rewriting, multi-query, decomposition or HyDE (no matches in `lumen_rag/`). Multihop MRR is your weakest category (0.67 vector), so this is the natural thing to improve and measure.
+5. **No query-side intelligence.** No rewriting, multi-query, decomposition or HyDE (no matches in `evidence_grounded_doc_rag/`). Multihop MRR is your weakest category (0.67 vector), so this is the natural thing to improve and measure.
 6. **No metadata filtering.** Retrieval cannot filter by source, date or tag, and the API does not expose `namespace`. Namespaces exist in the store only.
 7. **No per-user auth or document-level access control.** Only a shared `ADMIN_KEY` on the index-mutating routes (`/ingest*`, `/reset`). A "multi-tenant" claim needs namespace selection bound to an authenticated identity.
 8. **Ingestion is not incremental.** No content hashing, dedup or delete-by-document. Updated files are re-chunked and re-added by hand.
@@ -97,5 +97,5 @@ Evidence quality is weak (career blogs, anecdotal), but the sources agree:
 
 Most hiring and practice claims come from vendor or coaching blogs. Anthropic's percentages are from their own
 evaluation and were confirmed on their page, not independently reproduced. The HyDE and Self-RAG original papers were
-not opened, so no effect sizes are quoted for them. Repo-gap claims come from keyword searches of `lumen_rag/` and a
+not opened, so no effect sizes are quoted for them. Repo-gap claims come from keyword searches of `evidence_grounded_doc_rag/` and a
 read of `llm.py` and `api/app.py`; I did not read every module, so confirm gaps 5, 6, 8 and 12 before acting on them.

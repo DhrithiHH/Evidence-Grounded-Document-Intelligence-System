@@ -17,6 +17,7 @@ what does it cost?" on a labelled set that includes unanswerable questions:
 from __future__ import annotations
 
 import hashlib
+import math
 from dataclasses import asdict, dataclass
 from itertools import pairwise
 
@@ -77,16 +78,28 @@ def gate_together(first: list[ScoredCase], first_threshold: float, second: list[
     return out
 
 
-def outcome(scored: list[ScoredCase], threshold: float) -> dict:
-    """Rates at one threshold (refuse when confidence < threshold)."""
+def outcome(scored: list[ScoredCase], threshold: float | None) -> dict:
+    """Rates at one threshold (refuse when confidence < threshold).
+
+    ``threshold=None`` (or ``-inf``) disables abstention so no cases are refused.
+    """
     ans = [s for s in scored if s.answerable]
     unans = [s for s in scored if not s.answerable]
-    refused_unans = sum(s.confidence < threshold for s in unans)
-    refused_ans = sum(s.confidence < threshold for s in ans)
-    answered_hit = sum(s.confidence >= threshold and bool(s.hit) for s in ans)
+    disabled = threshold is None or (
+        isinstance(threshold, (int, float)) and math.isinf(threshold) and threshold < 0
+    )
+    if disabled:
+        refused_unans = 0
+        refused_ans = 0
+        answered_hit = sum(bool(s.hit) for s in ans)
+    else:
+        refused_unans = sum(s.confidence < threshold for s in unans)
+        refused_ans = sum(s.confidence < threshold for s in ans)
+        answered_hit = sum(s.confidence >= threshold and bool(s.hit) for s in ans)
     n = len(scored)
     return {
-        "threshold": round(float(threshold), 4),
+        "threshold": None if disabled else round(float(threshold), 4),
+        "abstention_enabled": not disabled,
         # Unanswerable questions correctly refused (abstention recall).
         "refusal_rate_unanswerable": refused_unans / len(unans) if unans else 0.0,
         # Answerable questions wrongly refused.
@@ -174,13 +187,19 @@ def calibrate(scored: list[ScoredCase], max_false_refusal: float = 0.05) -> dict
     dev, test = split(scored)
     threshold = best_threshold(dev)
     conservative = conservative_threshold(dev, max_false_refusal)
+
+    def json_auroc(cases: list[ScoredCase]) -> float | None:
+        """Return a JSON-safe AUROC when both classes are represented."""
+        value = auroc(cases)
+        return round(value, 4) if math.isfinite(value) else None
+
     return {
         "threshold": round(threshold, 4),
-        "auroc": round(auroc(scored), 4),
-        "auroc_test": round(auroc(test), 4),
+        "auroc": json_auroc(scored),
+        "auroc_test": json_auroc(test),
         # Full set: answerable vs each kind of unanswerable question.
-        "auroc_near_miss": round(auroc([s for s in scored if s.answerable or s.near_miss]), 4),
-        "auroc_off_topic": round(auroc([s for s in scored if s.answerable or not s.near_miss]), 4),
+        "auroc_near_miss": json_auroc([s for s in scored if s.answerable or s.near_miss]),
+        "auroc_off_topic": json_auroc([s for s in scored if s.answerable or not s.near_miss]),
         "n_dev": len(dev),
         "n_test": len(test),
         "n_unanswerable_test": sum(not s.answerable for s in test),
@@ -192,7 +211,7 @@ def calibrate(scored: list[ScoredCase], max_false_refusal: float = 0.05) -> dict
             "dev": outcome(dev, conservative),
             "test": outcome(test, conservative),
         },
-        "no_abstention_test": outcome(test, float("-inf")),
+        "no_abstention_test": outcome(test, None),
     }
 
 

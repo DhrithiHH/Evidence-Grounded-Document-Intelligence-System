@@ -4,14 +4,14 @@ from pathlib import Path
 
 import pytest
 
-from lumen_rag.embeddings import get_embedder
-from lumen_rag.eval import evaluate
-from lumen_rag.eval.harness import EvalCase, load_cases
-from lumen_rag.eval.validate import validate_eval_set
-from lumen_rag.ingestion.loaders import load_file
-from lumen_rag.ingestion.pipeline import ingest_documents
-from lumen_rag.retrieval import Retriever
-from lumen_rag.store import VectorStore
+from evidence_grounded_doc_rag.embeddings import get_embedder
+from evidence_grounded_doc_rag.eval import evaluate
+from evidence_grounded_doc_rag.eval.harness import EvalCase, load_cases
+from evidence_grounded_doc_rag.eval.validate import validate_eval_set
+from evidence_grounded_doc_rag.ingestion.loaders import load_file
+from evidence_grounded_doc_rag.ingestion.pipeline import ingest_documents
+from evidence_grounded_doc_rag.retrieval import Retriever
+from evidence_grounded_doc_rag.store import VectorStore
 
 DATA = Path(__file__).parent.parent / "data" / "eval_v2"
 EVAL = DATA / "eval.jsonl"

@@ -1,4 +1,4 @@
-"""Entry point for the Lumen RAG Space.
+"""Entry point for the Evidence Intelligence Space.
 
 The Space serves the same thing as `lumen serve`: the demo UI at / (the one in
 the README GIF) and the HTTP API with its docs at /docs.
@@ -17,7 +17,7 @@ import os
 from pathlib import Path
 
 # The Space runs a real local embedder (bge-small, ONNX via fastembed, CPU) and
-# refuses low-confidence questions. Set before importing lumen_rag: settings are
+# refuses low-confidence questions. Set before importing the package: settings are
 # read at import. The threshold is the calibrated value from scripts/benchmark.py.
 os.environ.setdefault("LUMEN_EMBEDDER", "fastembed")
 os.environ.setdefault("LUMEN_ABSTAIN_THRESHOLD", "0.66")
@@ -30,14 +30,14 @@ import importlib
 import gradio as gr
 import spaces
 
-from lumen_rag.api.ratelimit import check as rate_check
-from lumen_rag.engine import RagEngine
-from lumen_rag.eval import evaluate
-from lumen_rag.eval.harness import load_cases
-from lumen_rag.ingestion.loaders import _LOADERS, load_file
-from lumen_rag.retrieval import Retriever
+from evidence_grounded_doc_rag.api.ratelimit import check as rate_check
+from evidence_grounded_doc_rag.engine import RagEngine
+from evidence_grounded_doc_rag.eval import evaluate
+from evidence_grounded_doc_rag.eval.harness import load_cases
+from evidence_grounded_doc_rag.ingestion.loaders import _LOADERS, load_file
+from evidence_grounded_doc_rag.retrieval import Retriever
 
-# The FastAPI routes in lumen_rag/api/app.py enforce their own rate limits, upload cap
+# The FastAPI routes enforce their own rate limits, upload cap
 # and admin gate; the Gradio callbacks below bypass those routes, so they repeat the
 # same protections, adapted to Gradio's callback model. The admin gate and the index
 # write lock are the API module's own (admin_denial, index_lock), not copies.
@@ -67,10 +67,10 @@ _REPO_ROOT = _find_repo_root()
 _SAMPLE_DIR = _REPO_ROOT / "data" / "docs"
 _EVAL_PATH = _REPO_ROOT / "data" / "eval.jsonl"
 
-# The FastAPI module, not the `app` object lumen_rag.api re-exports: its `engine`
+# The FastAPI module, not the `app` object the package re-exports: its `engine`
 # global is what the HTML UI and the API use, and the lifespan may replace it,
 # so it is looked up on every call rather than bound once.
-_api = importlib.import_module("lumen_rag.api.app")
+_api = importlib.import_module("evidence_grounded_doc_rag.api.app")
 
 
 def _engine() -> RagEngine:
@@ -187,9 +187,9 @@ def run_eval(k: int, request: gr.Request) -> str:
     return "\n".join(f"{key}: {value}" for key, value in d.items())
 
 
-with gr.Blocks(title="Lumen RAG") as demo:
+with gr.Blocks(title="Evidence Intelligence") as demo:
     gr.Markdown(
-        "# Lumen RAG\n"
+        "# Evidence Intelligence\n"
         "Transparent, evaluated RAG: ingest documents, retrieve with dense "
         "(bge-small, running locally on CPU), BM25 or hybrid search, answer with "
         "citations, and refuse questions the documents can't answer. No API key: "

@@ -18,7 +18,6 @@ Back to the [README](../README.md).
 | `OPENAI_API_KEY` | — | Optional OpenAI key used only when `LUMEN_EMBEDDER=openai` or DeepEval judging (`eval-answers`). |
 | `OPENAI_BASE_URL` | — | Any OpenAI-compatible endpoint. |
 | `EMBED_MODEL` | `text-embedding-3-small` | OpenAI embedding model. |
-| `CHAT_MODEL` | `gpt-4o-mini` | Legacy OpenAI judge default for `eval-answers` (answer generation uses `GROQ_CHAT_MODEL`). |
 
 ## Retrieval
 

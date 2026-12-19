@@ -7,11 +7,11 @@ import httpx
 import numpy as np
 import pytest
 
-from lumen_rag import config
-from lumen_rag.api import ratelimit
-from lumen_rag.engine import RagEngine
+from evidence_grounded_doc_rag import config
+from evidence_grounded_doc_rag.api import ratelimit
+from evidence_grounded_doc_rag.engine import RagEngine
 
-api = importlib.import_module("lumen_rag.api.app")
+api = importlib.import_module("evidence_grounded_doc_rag.api.app")
 
 _KEY = "test-admin-key"  # test-only value, not a real secret
 _DOC = {"documents": [{"id": "d1", "text": "We deploy at four in the afternoon on weekdays."}]}

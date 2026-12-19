@@ -25,13 +25,13 @@ from pathlib import Path
 ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT))
 
-from lumen_rag.eval.metrics import ndcg_at_k, recall_at_k  # noqa: E402
-from lumen_rag.ingestion.pipeline import ingest_documents  # noqa: E402
-from lumen_rag.retrieval import Retriever  # noqa: E402
-from lumen_rag.store import VectorStore  # noqa: E402
+from evidence_grounded_doc_rag.eval.metrics import ndcg_at_k, recall_at_k
+from evidence_grounded_doc_rag.ingestion.pipeline import ingest_documents
+from evidence_grounded_doc_rag.retrieval import Retriever
+from evidence_grounded_doc_rag.store import VectorStore
 
 sys.path.insert(0, str(Path(__file__).parent))
-from benchmark import RERANKER, make_embedder  # noqa: E402
+from benchmark import RERANKER, make_embedder
 
 NDCG_K, RECALL_K = 10, 100
 ONE_CHUNK = 1_000_000  # words: never splits an abstract
@@ -43,7 +43,7 @@ def load_scifact() -> tuple[list[dict], dict[str, str], dict[str, set[str]]]:
         import pyarrow.parquet as pq
         from huggingface_hub import hf_hub_download
     except ImportError as exc:
-        raise SystemExit("BEIR evaluation needs the 'beir' extra: pip install 'lumen-rag[beir]'") from exc
+        raise SystemExit("BEIR evaluation needs the 'beir' extra: pip install -e '.[beir]'") from exc
 
     def fetch(repo: str, name: str) -> str:
         return hf_hub_download(repo, name, repo_type="dataset")
@@ -83,7 +83,7 @@ def score(retriever: Retriever, mode: str, queries: list[tuple[str, set[str]]], 
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Lumen RAG on BEIR SciFact")
+    parser = argparse.ArgumentParser(description="Evidence Intelligence on BEIR SciFact")
     parser.add_argument("--embedder", choices=["hashing", "fastembed", "openai"], default="hashing")
     parser.add_argument("--rerank", action="store_true", help=f"add a hybrid + {RERANKER} row")
     parser.add_argument("--limit", type=int, default=0, help="only the first N test queries")
@@ -108,7 +108,7 @@ def main() -> None:
     for name, mode in (("vector-only", "vector"), ("BM25 only", "bm25"), ("hybrid (BM25 + RRF)", "hybrid")):
         rows.append({"config": name, **score(plain, mode, queries, rerank=False)})
     if args.rerank:
-        from lumen_rag.retrieval.rerank import CrossEncoderReranker
+        from evidence_grounded_doc_rag.retrieval.rerank import CrossEncoderReranker
 
         reranked = Retriever(store, embedder, reranker=CrossEncoderReranker(RERANKER))
         rows.append({"config": "hybrid + rerank", **score(reranked, "hybrid", queries, rerank=True)})
