@@ -174,23 +174,20 @@ def test_api_health_branding_upload_persistence_and_admin_guard(tmp_path, monkey
     assert health["llm_provider"] is None
     assert health["storage_backend"] == "memory"
     assert health["embedding_dim"] == 512
-    assert health["ingest_locked"] is True
+    assert health["ingest_locked"] is False
+    assert health["reset_locked"] is True
+    assert health["public_upload_enabled"] is True
     assert health["chunks_indexed"] == 0
 
     demo_html = client.get("/demo/").text
     assert "Evidence Intelligence" in demo_html
+    assert "adminKey" not in demo_html
+    assert "resetBtn" not in demo_html
+    assert "top-secret-admin" not in demo_html
 
-    # Unauthorized upload rejected with 401
-    unauth = client.post(
-        "/ingest/upload",
-        files={"files": ("handbook.txt", b"Employees get 30 days of annual leave.", "text/plain")},
-    )
-    assert unauth.status_code == 401
-
-    # Authorized upload indexes chunks and retains original file in uploads_dir
+    # Public upload is allowed without X-Admin-Key and retains original file in uploads_dir
     ok = client.post(
         "/ingest/upload",
-        headers={"X-Admin-Key": "top-secret-admin"},
         files={"files": ("handbook.txt", b"Employees get 30 days of annual leave.", "text/plain")},
     )
     assert ok.status_code == 200
@@ -208,7 +205,6 @@ def test_api_health_branding_upload_persistence_and_admin_guard(tmp_path, monkey
     # Unsupported extension rejected cleanly
     bad_ext = client.post(
         "/ingest/upload",
-        headers={"X-Admin-Key": "top-secret-admin"},
         files={"files": ("data.exe", b"binary", "application/octet-stream")},
     )
     assert bad_ext.status_code == 400
@@ -216,12 +212,16 @@ def test_api_health_branding_upload_persistence_and_admin_guard(tmp_path, monkey
     # Empty / whitespace-only upload rejected cleanly without persisting empty file
     empty_up = client.post(
         "/ingest/upload",
-        headers={"X-Admin-Key": "top-secret-admin"},
         files={"files": ("empty.txt", b"   \n  ", "text/plain")},
     )
     assert empty_up.status_code == 400
-    assert "No extractable text" in empty_up.json()["detail"]
+    assert "empty" in empty_up.json()["detail"] or "No extractable text" in empty_up.json()["detail"]
     assert not list((tmp_path / "uploads").glob("*_empty.txt"))
+
+    # Reset index remains admin-only
+    assert client.post("/reset").status_code == 401
+    assert client.post("/reset", headers={"X-Admin-Key": "wrong"}).status_code == 401
+    assert client.post("/reset", headers={"X-Admin-Key": "top-secret-admin"}).status_code == 200
 
 
 def test_empty_vector_store_load_preserves_dim(tmp_path):
