@@ -114,7 +114,7 @@ class VectorStore:
     def load(cls, directory: str | Path) -> VectorStore:
         d = Path(directory)
         vectors = np.load(d / "vectors.npy")
-        store = cls(dim=int(vectors.shape[1]) if vectors.size else 0)
+        store = cls(dim=int(vectors.shape[1]) if vectors.ndim == 2 else 0)
         store._vectors = vectors.astype(np.float32)
         store._chunks = [Chunk(**c) for c in json.loads((d / "chunks.json").read_text(encoding="utf-8"))]
         return store

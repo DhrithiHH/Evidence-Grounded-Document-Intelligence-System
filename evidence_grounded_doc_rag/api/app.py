@@ -50,6 +50,8 @@ async def lifespan(app: FastAPI):
     tracing.setup_from_env()  # no-op unless LUMEN_TRACING is set
     index = Path(settings.index_dir)
     async with index_lock:
+        if hasattr(engine.store, "close"):
+            await asyncio.to_thread(engine.store.close)
         if settings.store.lower() != "memory" or (index / "chunks.json").exists():
             engine = RagEngine.load(index)
         else:
@@ -60,6 +62,8 @@ async def lifespan(app: FastAPI):
             docs = await asyncio.to_thread(_load_sample_docs)
             await asyncio.to_thread(_index_documents, engine, docs, 120, 20)
     yield
+    if hasattr(engine.store, "close"):
+        await asyncio.to_thread(engine.store.close)
 
 
 app = FastAPI(
@@ -156,15 +160,19 @@ def health() -> dict:
     return {
         "status": "ok",
         "offline_mode": settings.offline,
+        "llm_enabled": settings.llm_enabled,
         "llm_provider": "groq" if settings.llm_enabled else None,
         # Which embedder is live, so the demo UI can say what it is running on.
         "embedder": type(emb).__name__,
         "embedding_model": getattr(emb, "model_name", None),
+        "embedding_dim": engine.store.dim,
+        "storage_backend": settings.store.lower(),
         "abstain_threshold": settings.abstain_threshold,
         "reader": settings.reader_model or None,
         "reader_threshold": settings.reader_threshold if settings.reader_model else None,
         # True when the demo UI cannot ingest or reset (ADMIN_KEY set, or hosted without one).
         "ingest_locked": ingest_locked(),
+        "chunks_indexed": len(engine.store),
     }
 
 
@@ -218,8 +226,11 @@ def _load_upload(data: bytes, filename: str, suffix: str) -> dict:
             ) from e
     finally:
         Path(temp_name).unlink(missing_ok=True)
-    doc["id"] = Path(filename).stem
-    doc["metadata"]["source"] = filename
+    safe_name = Path(filename).name or "upload"
+    if not doc["text"].strip():
+        raise HTTPException(status_code=400, detail=f"No extractable text found in {safe_name}.")
+    doc["id"] = Path(safe_name).stem or "upload"
+    doc["metadata"]["source"] = safe_name
     return doc
 
 
@@ -270,6 +281,8 @@ async def ingest_upload(
         check_chunking(chunk_size, overlap)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
+    if not files:
+        raise HTTPException(status_code=400, detail="At least one file is required.")
     if len(files) > settings.max_upload_files:
         raise HTTPException(
             status_code=413, detail=f"At most {settings.max_upload_files} files per upload"
@@ -309,6 +322,10 @@ async def reset(request: Request) -> dict:
 
     global engine
     async with index_lock:
+        if hasattr(engine.store, "clear"):
+            await asyncio.to_thread(engine.store.clear)
+        if hasattr(engine.store, "close"):
+            await asyncio.to_thread(engine.store.close)
         fresh = RagEngine()
         await asyncio.to_thread(fresh.save)
         engine = fresh

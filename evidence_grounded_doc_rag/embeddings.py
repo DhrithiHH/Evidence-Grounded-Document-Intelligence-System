@@ -83,6 +83,8 @@ class OpenAIEmbedder:
         self.dim = _OPENAI_DIMS.get(self._model, 1536)
 
     def embed(self, texts: list[str]) -> np.ndarray:
+        if not texts:
+            return np.zeros((0, self.dim), dtype=np.float32)
         resp = self._client.embeddings.create(model=self._model, input=texts)
         vecs = np.array([d.embedding for d in resp.data], dtype=np.float32)
         return _normalize(vecs)

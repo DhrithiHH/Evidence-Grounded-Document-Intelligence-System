@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import typer
@@ -51,6 +53,17 @@ def ingest(
     typer.echo(f"Indexed {len(files)} file(s) → {total} chunks in {settings.index_dir}/")
 
 
+def _load_engine() -> RagEngine:
+    try:
+        return RagEngine.load()
+    except FileNotFoundError as exc:
+        typer.echo(
+            f"error: No index found in {settings.index_dir}. Run 'evidence-intelligence ingest <path>' first.",
+            err=True,
+        )
+        raise typer.Exit(code=1) from exc
+
+
 @app.command()
 def ask(
     question: str,
@@ -58,7 +71,7 @@ def ask(
     mode: str = typer.Option("hybrid", help="Retrieval mode: vector | bm25 | hybrid"),
 ) -> None:
     """Query the index and print an answer with citations."""
-    engine = RagEngine.load()
+    engine = _load_engine()
     result = engine.query(question, k=k, mode=mode)  # type: ignore[arg-type]
     typer.echo("\n" + result.text + "\n")
     if result.confidence is not None:
@@ -71,7 +84,7 @@ def ask(
 @app.command(name="eval")
 def run_eval(dataset: str, k: int = 5) -> None:
     """Score the retriever against a JSONL of labelled questions."""
-    engine = RagEngine.load()
+    engine = _load_engine()
     cases = load_cases(dataset)
     report = evaluate(Retriever(engine.store, engine.embedder), cases, k=k)
     typer.echo("\n" + report.pretty() + "\n")
@@ -101,7 +114,7 @@ def run_answer_eval(
     ),
 ) -> None:
     """Judge generated answers (DeepEval), or with --claims attribute failures to retrieval vs generation."""
-    engine = RagEngine.load()
+    engine = _load_engine()
     cases = load_cases(dataset)
 
     if claims:
@@ -139,6 +152,52 @@ def run_answer_eval(
     if out:
         Path(out).write_text(json.dumps(report.per_case, indent=2), encoding="utf-8")
         typer.echo(f"Per-case results → {out}")
+
+
+@app.command()
+def reindex(backup: bool = typer.Option(True, help="Back up the existing index before rebuilding.")) -> None:
+    """Safely re-embed all chunks in the existing index using the currently configured embedder."""
+    if settings.store.lower() != "memory":
+        typer.echo("error: reindex currently supports LUMEN_STORE=memory indexes only.", err=True)
+        raise typer.Exit(code=1)
+
+    index_path = Path(settings.index_dir)
+    chunks_file = index_path / "chunks.json"
+    if not chunks_file.is_file():
+        typer.echo(f"error: No index found in {index_path}. Nothing to reindex.", err=True)
+        raise typer.Exit(code=1)
+
+    from .ingestion.context import contextual_text
+    from .store import VectorStore
+
+    old_store = VectorStore.load(index_path)
+    chunks = old_store.chunks()
+    manifest_file = index_path / "manifest.json"
+    if manifest_file.is_file():
+        manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+        typer.echo(
+            f"Existing index: {len(chunks)} chunk(s), dim={old_store.dim}, "
+            f"embedder={manifest.get('embedder')} ({manifest.get('embedding_model')})"
+        )
+    else:
+        typer.echo(f"Existing index: {len(chunks)} chunk(s), dim={old_store.dim} (no manifest.json)")
+
+    if backup:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        backup_dir = Path(settings.data_dir) / "backups" / f"index-{stamp}"
+        backup_dir.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(index_path, backup_dir)
+        typer.echo(f"Backed up existing index → {backup_dir}")
+
+    engine = RagEngine()
+    if chunks:
+        vectors = engine.embedder.embed([contextual_text(c.text, c.metadata) for c in chunks])
+        engine.store.add(chunks, vectors)
+    engine.save(index_path)
+    typer.echo(
+        f"Re-indexed {len(chunks)} chunk(s) with {type(engine.embedder).__name__} "
+        f"({getattr(engine.embedder, 'model_name', None)}, dim={engine.embedder.dim}) → {index_path}/"
+    )
 
 
 @app.command()

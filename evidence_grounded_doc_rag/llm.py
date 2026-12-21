@@ -27,9 +27,12 @@ if TYPE_CHECKING:
     from .reader import Reading
 
 SYSTEM_PROMPT = (
-    "You are a precise assistant. Answer the question using ONLY the numbered "
-    "context passages. Cite sources inline as [1], [2]. If the context does not "
-    "contain the answer, say you don't know."
+    "You are an evidence-grounded assistant. Answer the question using ONLY the numbered "
+    "context passages. Cite supporting passages inline as [1], [2]. "
+    "Do not invent facts or numbers not present in the context. "
+    "If the context only partially answers the question, state what is supported and explicitly "
+    "note what is missing. If the context does not contain the answer, say that the indexed "
+    "documents do not contain sufficient evidence."
 )
 
 _NO_CONTEXT = "I don't have any indexed context to answer that."
@@ -68,8 +71,10 @@ def _citations(chunks: list[ScoredChunk]) -> list[dict]:
             "n": i + 1,
             "doc_id": c.chunk.doc_id,
             "source": c.chunk.metadata.get("source"),
+            "page": c.chunk.metadata.get("page"),
             # Contextual header ("Document: ... Section: ..."), when ingestion added one.
             "context": c.chunk.metadata.get("context"),
+            "snippet": c.chunk.text,
             "score": round(c.score, 4),
         }
         for i, c in enumerate(chunks)
@@ -128,6 +133,14 @@ def _offline_text(question: str, chunks: list[ScoredChunk], reading: Reading | N
     return f"(offline extractive answer) {body}"
 
 
+def _ensure_groq_ready() -> None:
+    """Refuse partial Groq setups instead of silently falling back to offline mode."""
+    if bool(settings.groq_api_key) != bool(settings.groq_chat_model):
+        raise LLMProviderError(
+            "Groq configuration is incomplete: both GROQ_API_KEY and GROQ_CHAT_MODEL are required."
+        )
+
+
 @lru_cache(maxsize=1)
 def _client():
     """One blocking client per process: it owns an HTTP connection pool."""
@@ -169,6 +182,11 @@ def _provider_error(exc: Exception) -> LLMProviderError:
     status = getattr(exc, "status_code", None)
     if status in (401, 403):
         message = "Answer generation authentication failed. Check the Groq configuration."
+    elif status == 404 or (status == 400 and "model" in (getattr(exc, "code", "") or str(exc)).lower()):
+        message = (
+            f"Configured Groq chat model ({settings.groq_chat_model}) is unsupported or unavailable. "
+            "Check GROQ_CHAT_MODEL."
+        )
     elif status == 429:
         message = "Answer generation is temporarily rate limited. Please retry shortly."
     elif status in (408, 504) or isinstance(exc, TimeoutError) or "timeout" in type(exc).__name__.lower():
@@ -182,6 +200,7 @@ def answer(question: str, chunks: list[ScoredChunk], reading: Reading | None = N
     if not chunks:
         return Answer(_NO_CONTEXT, [])
 
+    _ensure_groq_ready()
     citations = _citations(chunks)
     with tracing.span(
         "lumen.answer", **{"lumen.offline": settings.offline, "lumen.context_chunks": len(chunks)}
@@ -208,6 +227,7 @@ async def answer_async(question: str, chunks: list[ScoredChunk], reading: Readin
     if not chunks:
         return Answer(_NO_CONTEXT, [])
 
+    _ensure_groq_ready()
     citations = _citations(chunks)
     with tracing.span(
         "lumen.answer", **{"lumen.offline": settings.offline, "lumen.context_chunks": len(chunks)}
@@ -238,10 +258,12 @@ def answer_stream(
     Callers can use this to build an SSE stream without buffering the full answer.
     Blocking: use ``answer_stream_async`` inside an event loop.
     """
+    _ensure_groq_ready()
     if not chunks:
         yield (_NO_CONTEXT, _citations(chunks))
         return
 
+    _ensure_groq_ready()
     citations = _citations(chunks)
 
     if settings.offline:
@@ -267,10 +289,12 @@ async def answer_stream_async(
     question: str, chunks: list[ScoredChunk], reading: Reading | None = None
 ) -> AsyncIterator[tuple[str, list | None]]:
     """Async twin of ``answer_stream``: the same (token, citations) tuples, never blocking the loop."""
+    _ensure_groq_ready()
     if not chunks:
         yield (_NO_CONTEXT, _citations(chunks))
         return
 
+    _ensure_groq_ready()
     citations = _citations(chunks)
     # Not made "current": this generator yields, and a context attached here would be
     # detached from a different context on cancellation.

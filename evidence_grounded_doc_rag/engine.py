@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -119,21 +122,53 @@ class RagEngine:
 
     # --- persistence -------------------------------------------------------
     def save(self, directory: str | Path | None = None) -> None:
-        self.store.save(directory or settings.index_dir)
+        target = Path(directory or settings.index_dir)
+        self.store.save(target)
+        if settings.store.lower() != "memory":
+            return
+        manifest = {
+            "embedder": type(self.embedder).__name__,
+            "embedding_model": getattr(self.embedder, "model_name", None),
+            "dim": self.embedder.dim,
+        }
+        with tempfile.NamedTemporaryFile(
+            dir=target, suffix=".json", mode="w", encoding="utf-8", delete=False
+        ) as tmp:
+            json.dump(manifest, tmp, indent=2)
+            tmp_name = tmp.name
+        try:
+            os.replace(tmp_name, target / "manifest.json")
+        finally:
+            Path(tmp_name).unlink(missing_ok=True)
 
     @classmethod
     def load(cls, directory: str | Path | None = None) -> RagEngine:
         if settings.store.lower() != "memory":
             # Database-backed stores persist themselves: reconnect instead of reading files.
             return cls()
-        store = VectorStore.load(directory or settings.index_dir)
+        target = Path(directory or settings.index_dir)
+        store = VectorStore.load(target)
         engine = cls(store=store)
         if store.dim != engine.embedder.dim:
             if len(store):
                 raise RuntimeError(
-                    f"The index in {directory or settings.index_dir} has {store.dim}-dim vectors but the "
+                    f"The index in {target} has {store.dim}-dim vectors but the "
                     f"configured embedder ({settings.embedder}) produces {engine.embedder.dim}-dim ones. "
-                    "Re-ingest with this embedder (evidence-intelligence ingest) or set LUMEN_EMBEDDER to the one used."
+                    "Re-ingest with this embedder (evidence-intelligence reindex) or set LUMEN_EMBEDDER to the one used."
                 )
             engine = cls()  # empty saved index: start fresh at the right dim
+            return engine
+        manifest_path = target / "manifest.json"
+        if len(store) and manifest_path.is_file():
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if (
+                manifest.get("embedder") != type(engine.embedder).__name__
+                or manifest.get("embedding_model") != getattr(engine.embedder, "model_name", None)
+            ):
+                raise RuntimeError(
+                    f"The index in {target} was built with {manifest.get('embedder')} "
+                    f"({manifest.get('embedding_model')}), not {type(engine.embedder).__name__} "
+                    f"({getattr(engine.embedder, 'model_name', None)}). "
+                    "Re-ingest with this embedder (evidence-intelligence reindex)."
+                )
         return engine

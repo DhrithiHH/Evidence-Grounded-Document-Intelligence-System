@@ -30,10 +30,12 @@ from ..config import settings
 _MAX_EXTRACTED_CHARS = 2_000_000
 
 
-def _doc(path: Path, text: str, title: str | None = None) -> dict:
-    metadata = {"source": str(path)}
+def _doc(path: Path, text: str, title: str | None = None, pages: list[dict] | None = None) -> dict:
+    metadata: dict = {"source": str(path)}
     if title:
         metadata["title"] = title
+    if pages:
+        metadata["pages"] = pages
     return {"id": path.stem, "text": text[:_MAX_EXTRACTED_CHARS], "metadata": metadata}
 
 
@@ -51,9 +53,19 @@ def load_pdf(path: Path) -> dict:
         ) from e
 
     reader = PdfReader(str(path))
-    pages = [page.extract_text() or "" for page in reader.pages]
-    title = reader.metadata.title if reader.metadata else None
-    return _doc(path, "\n\n".join(pages), title=str(title).strip() if title else None)
+    raw_pages = [page.extract_text() or "" for page in reader.pages]
+    page_entries = [
+        {"page": idx, "text": page_text}
+        for idx, page_text in enumerate(raw_pages, start=1)
+        if page_text.strip()
+    ]
+    title = getattr(reader.metadata, "title", None) if reader.metadata else None
+    return _doc(
+        path,
+        "\n\n".join(raw_pages),
+        title=str(title).strip() if title else None,
+        pages=page_entries or None,
+    )
 
 
 def load_docx(path: Path) -> dict:

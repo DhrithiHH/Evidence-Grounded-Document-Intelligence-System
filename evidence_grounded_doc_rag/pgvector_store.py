@@ -68,7 +68,7 @@ class PgVectorStore:
         # the regex above additionally restricts them to plain lowercase names.
         self._t = sql.Identifier(table)
         self._build_queries()
-        self._conn = psycopg.connect(dsn, autocommit=True)
+        self._conn = psycopg.connect(dsn, autocommit=True, connect_timeout=10)
         self._ensure_schema(index)
 
     def _build_queries(self) -> None:

@@ -10,8 +10,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from evidence_grounded_doc_rag import config, llm
-from evidence_grounded_doc_rag.embeddings import get_embedder
+from evidence_grounded_doc_rag.embeddings import OpenAIEmbedder, get_embedder
 from evidence_grounded_doc_rag.engine import RagEngine
+from evidence_grounded_doc_rag.ingestion.pipeline import ingest_documents
 from evidence_grounded_doc_rag.store import Chunk, ScoredChunk, VectorStore
 
 api = importlib.import_module("evidence_grounded_doc_rag.api.app")
@@ -119,6 +120,7 @@ def test_groq_stream_handles_empty_choices_chunk(monkeypatch):
     ("exc", "expected_fragment"),
     [
         (SimpleNamespace(status_code=401), "authentication failed"),
+        (SimpleNamespace(status_code=404), "unsupported or unavailable"),
         (SimpleNamespace(status_code=429), "rate limited"),
         (TimeoutError("timed out against https://api.groq.com with gsk-secret"), "timed out"),
         (RuntimeError("raw backend failure with gsk-secret"), "temporarily unavailable"),
@@ -167,8 +169,12 @@ def test_api_health_branding_upload_persistence_and_admin_guard(tmp_path, monkey
     health = client.get("/health").json()
     assert health["status"] == "ok"
     assert health["offline_mode"] is True
+    assert health["llm_enabled"] is False
     assert health["llm_provider"] is None
+    assert health["storage_backend"] == "memory"
+    assert health["embedding_dim"] == 512
     assert health["ingest_locked"] is True
+    assert health["chunks_indexed"] == 0
 
     demo_html = client.get("/demo/").text
     assert "Evidence Intelligence" in demo_html
@@ -205,3 +211,158 @@ def test_api_health_branding_upload_persistence_and_admin_guard(tmp_path, monkey
         files={"files": ("data.exe", b"binary", "application/octet-stream")},
     )
     assert bad_ext.status_code == 400
+
+    # Empty / whitespace-only upload rejected cleanly without persisting empty file
+    empty_up = client.post(
+        "/ingest/upload",
+        headers={"X-Admin-Key": "top-secret-admin"},
+        files={"files": ("empty.txt", b"   \n  ", "text/plain")},
+    )
+    assert empty_up.status_code == 400
+    assert "No extractable text" in empty_up.json()["detail"]
+    assert not list((tmp_path / "uploads").glob("*_empty.txt"))
+
+
+def test_empty_vector_store_load_preserves_dim(tmp_path):
+    store = VectorStore(dim=512)
+    store.save(tmp_path)
+    loaded = VectorStore.load(tmp_path)
+    assert len(loaded) == 0
+    assert loaded.dim == 512
+
+
+def test_reset_clears_and_closes_database_store(tmp_path, monkeypatch):
+    calls = {"cleared": 0, "closed": 0}
+
+    class FakeDbStore:
+        dim = 512
+
+        def __len__(self):
+            return 3
+
+        def chunks(self):
+            return []
+
+        def clear(self):
+            calls["cleared"] += 1
+            return 3
+
+        def close(self):
+            calls["closed"] += 1
+
+        def save(self, directory):
+            pass
+
+    monkeypatch.setattr(config.settings, "data_dir", str(tmp_path))
+    monkeypatch.setattr(config.settings, "index_dir", str(tmp_path / "index"))
+    monkeypatch.setattr(config.settings, "admin_key", "")
+    monkeypatch.setattr(api, "engine", RagEngine(store=FakeDbStore()))
+    monkeypatch.setattr(api, "enforce", lambda *a, **k: None)
+
+    resp = TestClient(api.app).post("/reset")
+    assert resp.status_code == 200
+    assert calls == {"cleared": 1, "closed": 1}
+
+
+def test_openai_embedder_empty_texts_short_circuits(monkeypatch):
+    class FailOpenAI:
+        def __init__(self, **kwargs):
+            self.embeddings = SimpleNamespace(
+                create=lambda **kw: pytest.fail("OpenAI embeddings must not be called on empty list")
+            )
+
+    monkeypatch.setattr(config.settings, "openai_api_key", "sk-test")
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=FailOpenAI))
+    emb = OpenAIEmbedder()
+    out = emb.embed([])
+    assert out.shape == (0, emb.dim)
+
+
+def test_partial_groq_config_raises_instead_of_silent_offline(monkeypatch):
+    monkeypatch.setattr(config.settings, "groq_api_key", "gsk-only-key")
+    monkeypatch.setattr(config.settings, "groq_chat_model", "")
+    chunks = [ScoredChunk(Chunk("c1", "Annual leave is 30 days.", "leave", {}), 0.9)]
+    with pytest.raises(llm.LLMProviderError, match="incomplete"):
+        llm.answer("How many leave days?", chunks)
+
+
+def test_pdf_pages_propagate_to_chunk_metadata_and_citations():
+    store = VectorStore(dim=512)
+    doc = {
+        "id": "handbook",
+        "text": "Page one text.\n\nPage two retention is 30 days.",
+        "metadata": {
+            "source": "handbook.pdf",
+            "pages": [
+                {"page": 1, "text": "Page one covers onboarding."},
+                {"page": 2, "text": "Page two retention is 30 days."},
+            ],
+        },
+    }
+    ingest_documents([doc], store=store, embedder=get_embedder(), chunk_size=50, overlap=0)
+    chunks = store.chunks()
+    assert [c.metadata["page"] for c in chunks] == [1, 2]
+    assert "pages" not in chunks[0].metadata
+
+    citations = llm._citations([ScoredChunk(chunks[1], 0.95)])
+    assert citations[0]["page"] == 2
+    assert citations[0]["source"] == "handbook.pdf"
+    assert "30 days" in citations[0]["snippet"]
+
+
+def test_manifest_detects_embedder_mismatch_even_with_matching_dim(tmp_path):
+    eng = RagEngine()
+    eng.add_documents([{"id": "d1", "text": "Short test document for manifest check."}])
+    eng.save(tmp_path)
+    manifest = tmp_path / "manifest.json"
+    assert manifest.is_file()
+
+    # Simulate an index created by a different model with the same vector dim
+    manifest.write_text('{"embedder": "OtherEmbedder", "embedding_model": "other", "dim": 512}', encoding="utf-8")
+    with pytest.raises(RuntimeError, match="reindex"):
+        RagEngine.load(tmp_path)
+
+
+def test_three_grounding_and_abstention_scenarios(monkeypatch):
+    eng = RagEngine()
+    eng.add_documents(
+        [{"id": "policy", "text": "Employees receive 30 working days of annual paid leave."}],
+        chunk_size=50,
+        overlap=0,
+    )
+
+    # Scenario 1: Explicitly available in document
+    res1 = eng.query("How many annual paid leave days do employees receive?", mode="bm25")
+    assert not res1.abstained and "30 working days" in res1.text and res1.citations[0]["doc_id"] == "policy"
+
+    # Scenario 2: Partially available (with mocked Groq explaining supported vs missing parts)
+    class FakePartialGroq:
+        def __init__(self, **kwargs):
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+        def _create(self, **kwargs):
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content="Annual paid leave is 30 working days [1], but carry-over rules are not stated in the context."
+                        )
+                    )
+                ],
+                usage=None,
+            )
+
+    monkeypatch.setattr(config.settings, "groq_api_key", "gsk-test")
+    monkeypatch.setattr(config.settings, "groq_chat_model", "openai/gpt-oss-20b")
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=FakePartialGroq))
+    llm.reset_clients()
+    res2 = eng.query("How many annual leave days are given and how many carry over?", mode="bm25")
+    llm.reset_clients()
+    assert "30 working days" in res2.text and "not stated" in res2.text and res2.citations
+
+    # Scenario 3: Completely absent -> similarity gate abstains without calling Groq
+    monkeypatch.setattr(config.settings, "groq_api_key", "")
+    monkeypatch.setattr(config.settings, "groq_chat_model", "")
+    monkeypatch.setattr(config.settings, "abstain_threshold", 0.99)
+    res3 = eng.query("What is the company stock ticker?")
+    assert res3.abstained is True and res3.citations == []

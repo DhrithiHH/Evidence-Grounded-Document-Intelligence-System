@@ -23,7 +23,9 @@
   button.ghost { background:transparent; border:1px solid var(--border); color:var(--text); }
   button:disabled { opacity:.5; cursor:default; }
   .answer { white-space:pre-wrap; margin-top:14px; padding:14px; background:#0e1117; border-radius:6px; border:1px solid var(--border); min-height:24px; }
-  .citation { display:inline-block; margin:2px 6px 2px 0; padding:3px 8px; background:#1a2030; border-radius:4px; font-size:12px; color:var(--muted); }
+  .citation { display:inline-block; margin:2px 6px 2px 0; padding:4px 9px; background:#1a2030; border:1px solid var(--border); border-radius:4px; font-size:12px; color:var(--text); cursor:pointer; font-weight:400; }
+  .citation:hover { border-color:var(--accent); }
+  .citation-detail { margin-top:10px; padding:12px; background:#0e1117; border:1px solid var(--border); border-radius:6px; font-size:13px; color:var(--muted); display:none; }
   .metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(110px,1fr)); gap:12px; margin-top:8px; }
   .metric { background:#0e1117; border:1px solid var(--border); border-radius:8px; padding:12px; text-align:center; }
   .metric .val { font-size:22px; font-weight:700; color:var(--good); }
@@ -70,6 +72,7 @@
     <div class="answer" id="answer">Answer will appear here.</div>
     <div class="status" id="confidence"></div>
     <div id="citations"></div>
+    <div class="citation-detail" id="citationDetail"></div>
   </div>
 
   <div class="card">
@@ -93,6 +96,7 @@ const $ = id => document.getElementById(id);
 const adminHeaders = () => ({ 'X-Admin-Key': $('adminKey').value });
 const ingestControls = ['loadSample', 'fileInput', 'uploadBtn', 'resetBtn'];
 let ingestLocked = false;
+let chunksIndexed = null;
 
 // Locked (GET /health ingest_locked): visitors cannot change the shared index. The
 // controls stay disabled until an admin key is typed, instead of failing with an error.
@@ -100,8 +104,10 @@ function applyIngestLock() {
   const disabled = ingestLocked && !$('adminKey').value;
   for (const id of ingestControls) $(id).disabled = disabled;
   if (ingestLocked && !$('ingestStatus').textContent) {
-    $('ingestStatus').textContent = 'Ingestion is locked on the public demo: the sample corpus is preloaded, ' +
-      'so go straight to Ask. Run Evidence Intelligence locally to index your own documents.';
+    $('ingestStatus').textContent = chunksIndexed === 0
+      ? 'Ingestion is locked on this deployment and no documents are indexed yet. Enter ADMIN_KEY to upload or seed documents.'
+      : 'Ingestion is locked on the public demo: the sample corpus is preloaded, ' +
+        'so go straight to Ask. Run Evidence Intelligence locally to index your own documents.';
     $('ingestStatus').className = 'status locked';
   }
 }
@@ -154,8 +160,11 @@ $('resetBtn').onclick = async () => {
   $('ingestStatus').className = 'status';
   $('answer').textContent = 'Answer will appear here.';
   $('citations').innerHTML = '';
+  $('citationDetail').style.display = 'none';
+  $('citationDetail').textContent = '';
   $('confidence').textContent = '';
   $('metrics').innerHTML = '';
+  $('evalStatus').textContent = '';
 };
 
 $('askBtn').onclick = async () => {
@@ -163,7 +172,10 @@ $('askBtn').onclick = async () => {
   if (!question) return;
   $('answer').textContent = 'Thinking…';
   $('citations').innerHTML = '';
+  $('citationDetail').style.display = 'none';
+  $('citationDetail').textContent = '';
   $('confidence').textContent = '';
+  $('askBtn').disabled = true;
   try {
     const r = await api('/query', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -179,15 +191,27 @@ $('askBtn').onclick = async () => {
     }
     const citationsEl = $('citations');
     citationsEl.innerHTML = '';
+    const detailEl = $('citationDetail');
     for (const c of r.citations) {
-      const span = document.createElement('span');
-      span.className = 'citation';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'citation';
+      const pageLabel = c.page ? ` · p. ${c.page}` : '';
       const section = c.context && c.context.includes('Section: ') ? ' · ' + c.context.split('Section: ')[1] : '';
-      span.textContent = `[${c.n}] ${c.doc_id}${section} · score ${Number(c.score).toFixed(3)}`;
-      citationsEl.appendChild(span);
+      btn.textContent = `[${c.n}] ${c.doc_id}${pageLabel}${section} · score ${Number(c.score).toFixed(3)}`;
+      btn.onclick = () => {
+        const meta = [`Source: ${c.source || c.doc_id}`, c.page ? `Page ${c.page}` : null, `Score ${Number(c.score).toFixed(4)}`]
+          .filter(Boolean).join(' · ');
+        detailEl.textContent = `${meta}\n\n${c.snippet || ''}`;
+        detailEl.style.whiteSpace = 'pre-wrap';
+        detailEl.style.display = 'block';
+      };
+      citationsEl.appendChild(btn);
     }
   } catch (e) {
     $('answer').textContent = 'Error: ' + e.message;
+  } finally {
+    $('askBtn').disabled = false;
   }
 };
 
@@ -196,10 +220,13 @@ api('/health').then(h => {
   const names = { HashingEmbedder: 'offline hashing embedder', FastEmbedEmbedder: 'local embedding model', OpenAIEmbedder: 'OpenAI embeddings' };
   let info = 'Running on the ' + (names[h.embedder] || h.embedder) + (h.embedding_model ? ` (${h.embedding_model})` : '');
   info += h.llm_provider === 'groq' ? ' · Groq LLM active' : ' · offline extractive mode';
+  if (h.storage_backend) info += ` · store: ${h.storage_backend}`;
+  if (typeof h.chunks_indexed === 'number') info += ` · ${h.chunks_indexed} chunk(s)`;
   info += h.abstain_threshold !== null ? ` · refuses below retrieval confidence ${h.abstain_threshold}` : ' · abstention off';
   if (h.reader) info += ` · reader ${h.reader.split('/').pop()} checks each answer (threshold ${h.reader_threshold})`;
   $('engineInfo').textContent = info;
   if (h.embedder !== 'HashingEmbedder') $('mode').value = 'vector';
+  chunksIndexed = typeof h.chunks_indexed === 'number' ? h.chunks_indexed : null;
   ingestLocked = Boolean(h.ingest_locked);
   applyIngestLock();
 }).catch(() => {});
