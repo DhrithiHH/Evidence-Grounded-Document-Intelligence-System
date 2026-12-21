@@ -113,22 +113,36 @@ function applyIngestLock() {
 }
 $('adminKey').addEventListener('input', applyIngestLock);
 
-async function api(path, opts) {
-  const res = await fetch(path, opts);
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(body.detail || res.statusText);
-  return body;
+async function api(path, opts = {}, timeoutMs = 120000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(path, { ...opts, signal: controller.signal });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.detail || res.statusText);
+    return body;
+  } catch (e) {
+    if (e.name === 'AbortError') {
+      throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s. Check server logs before retrying.`);
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 $('loadSample').onclick = async () => {
   $('ingestStatus').textContent = 'Loading sample corpus…';
   $('ingestStatus').className = 'status';
+  for (const id of ingestControls) $(id).disabled = true;
   try {
     const r = await api('/ingest/sample', { method: 'POST', headers: adminHeaders() });
     $('ingestStatus').textContent = `Indexed ${r.files_indexed} file(s) → ${r.chunks_indexed} chunks.`;
   } catch (e) {
     $('ingestStatus').textContent = 'Error: ' + e.message;
     $('ingestStatus').className = 'status err';
+  } finally {
+    applyIngestLock();
   }
 };
 
@@ -139,22 +153,29 @@ $('uploadBtn').onclick = async () => {
   for (const f of files) fd.append('files', f);
   $('ingestStatus').textContent = 'Uploading + indexing…';
   $('ingestStatus').className = 'status';
+  for (const id of ingestControls) $(id).disabled = true;
   try {
-    const r = await api('/ingest/upload', { method: 'POST', body: fd, headers: adminHeaders() });
-    $('ingestStatus').textContent = `Indexed ${r.files_indexed} file(s) → ${r.chunks_indexed} chunks.`;
+    const r = await api('/ingest/upload', { method: 'POST', body: fd, headers: adminHeaders() }, 300000);
+    const dup = r.skipped_duplicates ? ` (${r.skipped_duplicates} unchanged duplicate skipped)` : '';
+    $('ingestStatus').textContent = `Indexed ${r.files_indexed} file(s)${dup} → ${r.chunks_indexed} total chunks.`;
   } catch (e) {
     $('ingestStatus').textContent = 'Error: ' + e.message;
     $('ingestStatus').className = 'status err';
+  } finally {
+    applyIngestLock();
   }
 };
 
 $('resetBtn').onclick = async () => {
+  for (const id of ingestControls) $(id).disabled = true;
   try {
     await api('/reset', { method: 'POST', headers: adminHeaders() });
   } catch (e) {
     $('ingestStatus').textContent = 'Error: ' + e.message;
     $('ingestStatus').className = 'status err';
     return;
+  } finally {
+    applyIngestLock();
   }
   $('ingestStatus').textContent = 'Index cleared.';
   $('ingestStatus').className = 'status';
@@ -242,7 +263,10 @@ $('evalBtn').onclick = async () => {
     const order = ['recall@k', 'precision@k', 'mrr', 'ndcg@k', 'hit_rate'];
     $('metrics').innerHTML = order.map(k =>
       `<div class="metric"><div class="val">${r[k]}</div><div class="lbl">${k}</div></div>`).join('');
-    $('evalStatus').textContent = `${r.n_cases} labelled questions, k=${r.k}.`;
+    $('evalStatus').textContent = r.warning
+      ? `${r.n_cases} labelled questions, k=${r.k}. Warning: ${r.warning}`
+      : `${r.n_cases} labelled questions, k=${r.k}.`;
+    if (r.warning) $('evalStatus').className = 'status err';
   } catch (e) {
     $('evalStatus').textContent = 'Error: ' + e.message;
     $('evalStatus').className = 'status err';

@@ -52,14 +52,15 @@ def load_pdf(path: Path) -> dict:
             "Install it with: pip install -e '.[pdf]'"
         ) from e
 
-    reader = PdfReader(str(path))
-    raw_pages = [page.extract_text() or "" for page in reader.pages]
+    with path.open("rb") as fh:
+        reader = PdfReader(fh)
+        raw_pages = [page.extract_text() or "" for page in reader.pages]
+        title = getattr(reader.metadata, "title", None) if reader.metadata else None
     page_entries = [
         {"page": idx, "text": page_text}
         for idx, page_text in enumerate(raw_pages, start=1)
         if page_text.strip()
     ]
-    title = getattr(reader.metadata, "title", None) if reader.metadata else None
     return _doc(
         path,
         "\n\n".join(raw_pages),

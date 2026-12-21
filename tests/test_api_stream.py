@@ -18,12 +18,19 @@ _DOC = {"id": "d1", "text": "Engineers get 25 vacation days per year."}
 
 
 @pytest.fixture
-def client():
-    """TestClient with a seeded engine. Seeds AFTER lifespan so we override it."""
+def client(tmp_path, monkeypatch):
+    """TestClient with an isolated index_dir and seeded engine.
+
+    Points ``settings.index_dir`` to ``tmp_path`` BEFORE entering ``TestClient(app)``
+    so lifespan startup does not read the local ``data/index`` directory, then
+    seeds ``api_module.engine`` AFTER lifespan so tests run against ``_DOC``.
+    """
+    monkeypatch.setattr(api_module.settings, "data_dir", str(tmp_path))
+    monkeypatch.setattr(api_module.settings, "index_dir", str(tmp_path / "index"))
     with TestClient(app) as c:
         eng = RagEngine()
         eng.add_documents([_DOC])
-        api_module.engine = eng
+        monkeypatch.setattr(api_module, "engine", eng)
         yield c
 
 

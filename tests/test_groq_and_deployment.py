@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib
+import logging
 import sys
 from types import SimpleNamespace
 
@@ -366,3 +367,68 @@ def test_three_grounding_and_abstention_scenarios(monkeypatch):
     monkeypatch.setattr(config.settings, "abstain_threshold", 0.99)
     res3 = eng.query("What is the company stock ticker?")
     assert res3.abstained is True and res3.citations == []
+
+
+def test_duplicate_upload_fingerprint_skips_identical_content_but_keeps_modified(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(config.settings, "data_dir", str(tmp_path))
+    monkeypatch.setattr(config.settings, "index_dir", str(tmp_path / "index"))
+    monkeypatch.setattr(config.settings, "admin_key", "")
+    monkeypatch.setattr(api, "engine", RagEngine())
+    monkeypatch.setattr(api, "enforce", lambda *a, **k: None)
+
+    client = TestClient(api.app)
+    secret_phrase = "CONFIDENTIAL_DOC_BODY_SHOULD_NOT_BE_LOGGED"
+    payload_v1 = f"Version one policy: {secret_phrase}.".encode()
+    payload_v2 = b"Version two policy: updated benefits allowance."
+
+    with caplog.at_level(logging.INFO, logger="evidence_grounded_doc_rag"):
+        first = client.post("/ingest/upload", files={"files": ("notes.txt", payload_v1, "text/plain")})
+        dup = client.post("/ingest/upload", files={"files": ("notes.txt", payload_v1, "text/plain")})
+        updated = client.post("/ingest/upload", files={"files": ("notes.txt", payload_v2, "text/plain")})
+
+    assert first.status_code == 200 and first.json()["files_indexed"] == 1
+    first_chunks = first.json()["chunks_indexed"]
+    assert dup.status_code == 200
+    assert dup.json()["files_indexed"] == 0
+    assert dup.json()["skipped_duplicates"] == 1
+    assert dup.json()["chunks_indexed"] == first_chunks
+
+    # Different content with the same filename is indexed without overwriting existing chunks
+    assert updated.status_code == 200
+    assert updated.json()["files_indexed"] == 1
+    assert updated.json()["skipped_duplicates"] == 0
+    assert updated.json()["chunks_indexed"] > first_chunks
+
+    log_blob = "\n".join(rec.getMessage() for rec in caplog.records)
+    assert "upload_extracted" in log_blob
+    assert "ingest_pipeline_timings" in log_blob
+    assert "index_persisted" in log_blob
+    assert "upload_request_complete" in log_blob
+    assert secret_phrase not in log_blob
+
+
+def test_eval_warns_when_expected_ground_truth_docs_are_missing(tmp_path, monkeypatch):
+    monkeypatch.setattr(config.settings, "data_dir", str(tmp_path))
+    monkeypatch.setattr(config.settings, "index_dir", str(tmp_path / "index"))
+    monkeypatch.setattr(config.settings, "admin_key", "")
+    monkeypatch.setattr(api, "engine", RagEngine())
+    monkeypatch.setattr(api, "enforce", lambda *a, **k: None)
+
+    client = TestClient(api.app)
+    client.post(
+        "/ingest/upload",
+        files={"files": ("my_custom_pdf.txt", b"Custom PDF content unrelated to sample handbook.", "text/plain")},
+    )
+    eval_res = client.get("/eval").json()
+    assert eval_res["recall@k"] == 0.0
+    assert eval_res["ground_truth_coverage"] == 0.0
+    assert eval_res["missing_expected_docs"]
+    assert "None of the" in eval_res["warning"]
+
+    # Sample corpus evaluation continues working with full ground-truth coverage
+    client.post("/ingest/sample")
+    sample_res = client.get("/eval").json()
+    assert sample_res["ground_truth_coverage"] == 1.0
+    assert sample_res["missing_expected_docs"] == []
+    assert sample_res["warning"] is None
+    assert sample_res["recall@k"] > 0.0

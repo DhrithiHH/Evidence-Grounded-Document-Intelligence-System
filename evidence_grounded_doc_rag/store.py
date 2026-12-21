@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Protocol
@@ -61,41 +62,52 @@ class Store(Protocol):
 class VectorStore:
     def __init__(self, dim: int) -> None:
         self.dim = dim
+        self._lock = threading.RLock()
         self._vectors = np.zeros((0, dim), dtype=np.float32)
         self._chunks: list[Chunk] = []
 
     def __len__(self) -> int:
-        return len(self._chunks)
+        with self._lock:
+            return len(self._chunks)
 
     def add(self, chunks: list[Chunk], vectors: np.ndarray) -> None:
         if vectors.shape[0] != len(chunks):
             raise ValueError("chunks and vectors length mismatch")
         if vectors.shape[1] != self.dim:
             raise ValueError(f"expected dim {self.dim}, got {vectors.shape[1]}")
-        self._vectors = np.vstack([self._vectors, vectors.astype(np.float32)])
-        self._chunks.extend(chunks)
+        vec_f32 = vectors.astype(np.float32)
+        with self._lock:
+            self._vectors = np.vstack([self._vectors, vec_f32])
+            self._chunks.extend(chunks)
 
     def chunks(self) -> list[Chunk]:
-        return self._chunks
+        with self._lock:
+            return list(self._chunks)
 
     def search(self, query_vec: np.ndarray, k: int = 5) -> list[ScoredChunk]:
-        if len(self._chunks) == 0:
+        with self._lock:
+            chunks_snapshot = list(self._chunks)
+            vectors_snapshot = self._vectors
+        if not chunks_snapshot:
             return []
-        scores = self._vectors @ query_vec.reshape(-1)  # cosine (already normalised)
-        k = min(k, len(self._chunks))
+        scores = vectors_snapshot @ query_vec.reshape(-1)  # cosine (already normalised)
+        k = min(k, len(chunks_snapshot))
         # argpartition for top-k, then sort just those.
         top = np.argpartition(-scores, k - 1)[:k]
         top = top[np.argsort(-scores[top])]
-        return [ScoredChunk(self._chunks[i], float(scores[i])) for i in top]
+        return [ScoredChunk(chunks_snapshot[i], float(scores[i])) for i in top]
 
     # --- persistence -------------------------------------------------------
     def save(self, directory: str | Path) -> None:
         d = Path(directory)
         d.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            vectors_snapshot = self._vectors
+            chunks_snapshot = list(self._chunks)
         # A request serialises writers at the API layer; atomic replacements make
         # a process interruption unable to leave either individual file truncated.
         with tempfile.NamedTemporaryFile(dir=d, suffix=".npy", delete=False) as vector_tmp:
-            np.save(vector_tmp, self._vectors)
+            np.save(vector_tmp, vectors_snapshot)
             vector_name = vector_tmp.name
         try:
             os.replace(vector_name, d / "vectors.npy")
@@ -103,7 +115,7 @@ class VectorStore:
             Path(vector_name).unlink(missing_ok=True)
         chunks_path = d / "chunks.json"
         with tempfile.NamedTemporaryFile(dir=d, suffix=".json", mode="w", encoding="utf-8", delete=False) as chunks_tmp:
-            json.dump([asdict(c) for c in self._chunks], chunks_tmp, ensure_ascii=False)
+            json.dump([asdict(c) for c in chunks_snapshot], chunks_tmp, ensure_ascii=False)
             chunks_name = chunks_tmp.name
         try:
             os.replace(chunks_name, chunks_path)

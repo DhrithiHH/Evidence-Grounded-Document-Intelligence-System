@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import shutil
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import typer
@@ -183,7 +183,7 @@ def reindex(backup: bool = typer.Option(True, help="Back up the existing index b
         typer.echo(f"Existing index: {len(chunks)} chunk(s), dim={old_store.dim} (no manifest.json)")
 
     if backup:
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         backup_dir = Path(settings.data_dir) / "backups" / f"index-{stamp}"
         backup_dir.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(index_path, backup_dir)

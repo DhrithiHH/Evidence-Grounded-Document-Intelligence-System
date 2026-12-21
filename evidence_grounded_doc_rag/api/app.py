@@ -2,9 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import json
+import logging
 import tempfile
+import threading
+import time
 import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -28,6 +32,21 @@ from .ratelimit import enforce
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _SAMPLE_DIR = Path(__file__).resolve().parent.parent.parent / "data" / "docs"
 _READ_CHUNK = 64 * 1024
+_logger = logging.getLogger(__name__)
+
+
+def _configure_package_logging() -> None:
+    """Ensure package INFO timings are visible under Uvicorn without duplicating test logs."""
+    pkg_logger = logging.getLogger("evidence_grounded_doc_rag")
+    if pkg_logger.level == logging.NOTSET:
+        pkg_logger.setLevel(logging.INFO)
+    if not pkg_logger.handlers and not logging.getLogger().handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s [%(name)s] %(message)s"))
+        pkg_logger.addHandler(handler)
+
+
+_configure_package_logging()
 
 # Replaced by lifespan; initialised here so the name always exists (e.g. in tests).
 engine: RagEngine = RagEngine()
@@ -36,6 +55,89 @@ engine: RagEngine = RagEngine()
 # safe for concurrent writers. Always read `engine` after acquiring it, so a write never
 # lands on an engine that a concurrent /reset has just replaced.
 index_lock = asyncio.Lock()
+_index_worker_lock = threading.RLock()
+_active_index_future: asyncio.Future | None = None
+
+
+def _run_with_worker_lock(fn, *args):
+    with _index_worker_lock:
+        return fn(*args)
+
+
+async def _await_active_worker(op_name: str) -> None:
+    global _active_index_future
+    worker = _active_index_future
+    if worker is None or worker.done():
+        return
+    try:
+        loop = asyncio.get_running_loop()
+        if worker.get_loop() is loop:
+            _logger.info("index_waiting_orphaned_worker op=%s", op_name)
+            await asyncio.shield(worker)
+    except RuntimeError:
+        pass
+    finally:
+        if _active_index_future is worker and worker.done():
+            _active_index_future = None
+
+
+@asynccontextmanager
+async def _acquire_index_lock(op_name: str):
+    t_wait = time.perf_counter()
+    if index_lock.locked():
+        _logger.info("index_lock_waiting op=%s", op_name)
+    async with index_lock:
+        await _await_active_worker(op_name)
+        wait_ms = round((time.perf_counter() - t_wait) * 1000, 2)
+        _logger.info("index_lock_acquired op=%s lock_wait_ms=%.2f", op_name, wait_ms)
+        yield
+
+
+async def _run_worker_shielded(op_name: str, fn, *args):
+    """Run a blocking index mutation in a worker thread without releasing index_lock early
+    if the calling coroutine is cancelled (for example on client timeout or disconnect).
+    """
+    global _active_index_future
+    worker = asyncio.ensure_future(asyncio.to_thread(_run_with_worker_lock, fn, *args))
+    _active_index_future = worker
+    t0 = time.perf_counter()
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+        _logger.warning(
+            "index_worker_cancelled op=%s elapsed_ms=%.2f waiting_for_worker=true",
+            op_name,
+            elapsed_ms,
+        )
+        try:
+            await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - log worker failure during cancel cleanup
+            _logger.error(
+                "index_worker_failed_after_cancel op=%s error=%s",
+                op_name,
+                type(exc).__name__,
+            )
+        else:
+            _logger.info(
+                "index_worker_finished_after_cancel op=%s total_elapsed_ms=%.2f",
+                op_name,
+                round((time.perf_counter() - t0) * 1000, 2),
+            )
+        raise
+    except Exception as exc:
+        _logger.error(
+            "index_worker_failed op=%s elapsed_ms=%.2f error=%s",
+            op_name,
+            round((time.perf_counter() - t0) * 1000, 2),
+            type(exc).__name__,
+        )
+        raise
+    finally:
+        if _active_index_future is worker and worker.done():
+            _active_index_future = None
 
 
 def _load_sample_docs() -> list[dict]:
@@ -47,23 +149,35 @@ def _load_sample_docs() -> list[dict]:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global engine
+    _configure_package_logging()
     tracing.setup_from_env()  # no-op unless LUMEN_TRACING is set
     index = Path(settings.index_dir)
-    async with index_lock:
+
+    def _startup_sync() -> RagEngine:
         if hasattr(engine.store, "close"):
-            await asyncio.to_thread(engine.store.close)
+            engine.store.close()
         if settings.store.lower() != "memory" or (index / "chunks.json").exists():
-            engine = RagEngine.load(index)
+            loaded = RagEngine.load(index)
         else:
-            engine = RagEngine()
+            loaded = RagEngine()
         # The hosted demo locks visitor ingestion, so it starts with the sample corpus
         # instead of an empty index (LUMEN_SEED_SAMPLE; on by default when hosted).
-        if settings.seed_sample and len(engine.store) == 0 and _SAMPLE_DIR.is_dir():
-            docs = await asyncio.to_thread(_load_sample_docs)
-            await asyncio.to_thread(_index_documents, engine, docs, 120, 20)
-    yield
-    if hasattr(engine.store, "close"):
-        await asyncio.to_thread(engine.store.close)
+        if settings.seed_sample and len(loaded.store) == 0 and _SAMPLE_DIR.is_dir():
+            docs = _load_sample_docs()
+            _index_documents(loaded, docs, 120, 20)
+        return loaded
+
+    async with _acquire_index_lock("startup"):
+        engine = await _run_worker_shielded("startup", _startup_sync)
+    try:
+        yield
+    finally:
+        def _shutdown_sync() -> None:
+            if hasattr(engine.store, "close"):
+                engine.store.close()
+
+        async with _acquire_index_lock("shutdown"):
+            await _run_worker_shielded("shutdown", _shutdown_sync)
 
 
 app = FastAPI(
@@ -185,8 +299,10 @@ def stats() -> dict:
 async def ingest(req: IngestRequest, request: Request) -> dict:
     enforce(request, "ingest", limit=10, window_s=60)
     docs = [d.model_dump() for d in req.documents]
-    async with index_lock:
-        total = await asyncio.to_thread(_index_documents, engine, docs, req.chunk_size, req.overlap)
+    async with _acquire_index_lock("ingest"):
+        total = await _run_worker_shielded(
+            "ingest", _index_documents, engine, docs, req.chunk_size, req.overlap
+        )
     return {"chunks_indexed": total}
 
 
@@ -210,6 +326,8 @@ async def query(req: QueryRequest, request: Request) -> dict:
 
 def _load_upload(data: bytes, filename: str, suffix: str) -> dict:
     """Parse one uploaded file into a document (blocking, Windows-safe temp file)."""
+    t0 = time.perf_counter()
+    _logger.info("upload_extract_started suffix=%s bytes=%d", suffix, len(data))
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
         tmp.write(data)
         tmp.flush()
@@ -218,19 +336,52 @@ def _load_upload(data: bytes, filename: str, suffix: str) -> dict:
         try:
             doc = load_file(temp_name)
         except ImportError as e:  # optional loader extra not installed
+            extract_ms = round((time.perf_counter() - t0) * 1000, 2)
+            _logger.warning(
+                "upload_extract_failed suffix=%s bytes=%d extract_ms=%.2f error=%s",
+                suffix,
+                len(data),
+                extract_ms,
+                type(e).__name__,
+            )
             raise HTTPException(status_code=400, detail=str(e)) from e
         except Exception as e:
+            extract_ms = round((time.perf_counter() - t0) * 1000, 2)
+            _logger.warning(
+                "upload_extract_failed suffix=%s bytes=%d extract_ms=%.2f error=%s",
+                suffix,
+                len(data),
+                extract_ms,
+                type(e).__name__,
+            )
             raise HTTPException(
                 status_code=400,
-                detail=f"Could not parse uploaded file {filename}: {type(e).__name__}",
+                detail=f"Could not parse uploaded file {Path(filename).name or 'upload'}: {type(e).__name__}",
             ) from e
     finally:
         Path(temp_name).unlink(missing_ok=True)
+    extract_ms = round((time.perf_counter() - t0) * 1000, 2)
     safe_name = Path(filename).name or "upload"
     if not doc["text"].strip():
+        _logger.warning(
+            "upload_extract_empty suffix=%s bytes=%d extract_ms=%.2f",
+            suffix,
+            len(data),
+            extract_ms,
+        )
         raise HTTPException(status_code=400, detail=f"No extractable text found in {safe_name}.")
     doc["id"] = Path(safe_name).stem or "upload"
     doc["metadata"]["source"] = safe_name
+    doc["metadata"]["content_sha256"] = hashlib.sha256(data).hexdigest()
+    pages = len(doc["metadata"].get("pages") or []) or 1
+    _logger.info(
+        "upload_extracted suffix=%s bytes=%d pages=%d chars=%d extract_ms=%.2f",
+        suffix,
+        len(data),
+        pages,
+        len(doc["text"]),
+        extract_ms,
+    )
     return doc
 
 
@@ -252,8 +403,38 @@ def _persist_upload(data: bytes, filename: str, suffix: str) -> None:
 
 def _index_documents(eng: RagEngine, docs: list[dict], chunk_size: int, overlap: int) -> int:
     """Embed, store and persist documents (blocking)."""
-    total = eng.add_documents(docs, chunk_size=chunk_size, overlap=overlap)
-    eng.save()
+    t_index = time.perf_counter()
+    before = len(eng.store)
+    _logger.info(
+        "index_documents_started docs=%d before_chunks=%d chunk_size=%d overlap=%d",
+        len(docs),
+        before,
+        chunk_size,
+        overlap,
+    )
+    try:
+        total = eng.add_documents(docs, chunk_size=chunk_size, overlap=overlap)
+        _logger.info("index_save_started docs=%d total_chunks=%d", len(docs), total)
+        t_save = time.perf_counter()
+        eng.save()
+    except Exception as exc:
+        _logger.error(
+            "index_documents_failed docs=%d elapsed_ms=%.2f error=%s",
+            len(docs),
+            round((time.perf_counter() - t_index) * 1000, 2),
+            type(exc).__name__,
+        )
+        raise
+    save_ms = round((time.perf_counter() - t_save) * 1000, 2)
+    index_ms = round((time.perf_counter() - t_index) * 1000, 2)
+    _logger.info(
+        "index_persisted docs=%d new_chunks=%d total_chunks=%d save_ms=%.2f index_ms=%.2f",
+        len(docs),
+        total - before,
+        total,
+        save_ms,
+        index_ms,
+    )
     return total
 
 
@@ -287,20 +468,98 @@ async def ingest_upload(
         raise HTTPException(
             status_code=413, detail=f"At most {settings.max_upload_files} files per upload"
         )
-    docs = []
-    for f in files:
-        suffix = Path(f.filename or "").suffix.lower()
-        if suffix not in _LOADERS:
-            raise HTTPException(status_code=400, detail=f"Unsupported file type: {f.filename}")
-        data = await _read_bounded(f, settings.max_upload_bytes)
-        # Parsing (PDF/DOCX can be heavy) and indexing (embedding calls) block: run them off the loop.
-        doc = await asyncio.to_thread(_load_upload, data, f.filename or "", suffix)
-        # Keep the original only after a supported file parses successfully.
-        await asyncio.to_thread(_persist_upload, data, f.filename or "", suffix)
-        docs.append(doc)
-    async with index_lock:
-        total = await asyncio.to_thread(_index_documents, engine, docs, chunk_size, overlap)
-    return {"files_indexed": len(docs), "chunks_indexed": total}
+    t_req = time.perf_counter()
+    _logger.info(
+        "upload_request_started files=%d chunk_size=%d overlap=%d",
+        len(files),
+        chunk_size,
+        overlap,
+    )
+    new_docs: list[dict] = []
+    skipped = 0
+    total = len(engine.store)
+    persist_ms = 0.0
+    try:
+        parsed: list[tuple[dict, bytes, str, str]] = []
+        for f in files:
+            suffix = Path(f.filename or "").suffix.lower()
+            if suffix not in _LOADERS:
+                raise HTTPException(status_code=400, detail=f"Unsupported file type: {f.filename}")
+            data = await _read_bounded(f, settings.max_upload_bytes)
+            # Parsing (PDF/DOCX can be heavy) and indexing (embedding calls) block: run them off the loop.
+            doc = await asyncio.to_thread(_load_upload, data, f.filename or "", suffix)
+            fingerprint = (
+                f"{doc['id']}:{doc['metadata']['content_sha256']}:"
+                f"{chunk_size}:{overlap}:{int(settings.contextual)}"
+            )
+            doc["metadata"]["ingest_fingerprint"] = fingerprint
+            parsed.append((doc, data, f.filename or "", suffix))
+
+        async with _acquire_index_lock("ingest_upload"):
+            eng = engine
+            existing_fps = {
+                c.metadata.get("ingest_fingerprint")
+                for c in eng.store.chunks()
+                if c.metadata.get("ingest_fingerprint")
+            }
+            to_persist: list[tuple[bytes, str, str]] = []
+            for doc, data, fname, suffix in parsed:
+                fp = doc["metadata"]["ingest_fingerprint"]
+                if fp in existing_fps:
+                    skipped += 1
+                    continue
+                existing_fps.add(fp)
+                new_docs.append(doc)
+                to_persist.append((data, fname, suffix))
+
+            if new_docs:
+                total = await _run_worker_shielded(
+                    "ingest_upload", _index_documents, eng, new_docs, chunk_size, overlap
+                )
+            else:
+                total = len(eng.store)
+
+        if to_persist:
+            t_persist = time.perf_counter()
+            for data, fname, suffix in to_persist:
+                await asyncio.to_thread(_persist_upload, data, fname, suffix)
+            persist_ms = round((time.perf_counter() - t_persist) * 1000, 2)
+    except asyncio.CancelledError:
+        _logger.warning(
+            "upload_request_cancelled files=%d elapsed_ms=%.2f",
+            len(files),
+            round((time.perf_counter() - t_req) * 1000, 2),
+        )
+        raise
+    except HTTPException as exc:
+        _logger.warning(
+            "upload_request_rejected status=%d files=%d elapsed_ms=%.2f",
+            exc.status_code,
+            len(files),
+            round((time.perf_counter() - t_req) * 1000, 2),
+        )
+        raise
+    except Exception as exc:
+        _logger.error(
+            "upload_request_failed files=%d elapsed_ms=%.2f error=%s",
+            len(files),
+            round((time.perf_counter() - t_req) * 1000, 2),
+            type(exc).__name__,
+        )
+        raise
+
+    total_ms = round((time.perf_counter() - t_req) * 1000, 2)
+    _logger.info(
+        "upload_request_complete files_submitted=%d files_indexed=%d skipped_duplicates=%d "
+        "total_chunks=%d persist_uploads_ms=%.2f total_ms=%.2f",
+        len(files),
+        len(new_docs),
+        skipped,
+        total,
+        persist_ms,
+        total_ms,
+    )
+    return {"files_indexed": len(new_docs), "skipped_duplicates": skipped, "chunks_indexed": total}
 
 
 @app.post("/ingest/sample", dependencies=[Depends(require_admin)])
@@ -309,8 +568,8 @@ async def ingest_sample(request: Request) -> dict:
     if not _SAMPLE_DIR.is_dir():
         raise HTTPException(status_code=404, detail="Bundled sample corpus not found.")
     docs = await asyncio.to_thread(_load_sample_docs)
-    async with index_lock:
-        total = await asyncio.to_thread(_index_documents, engine, docs, 120, 20)
+    async with _acquire_index_lock("ingest_sample"):
+        total = await _run_worker_shielded("ingest_sample", _index_documents, engine, docs, 120, 20)
     return {"files_indexed": len(docs), "chunks_indexed": total}
 
 
@@ -321,14 +580,18 @@ async def reset(request: Request) -> dict:
     enforce(request, "reset", limit=5, window_s=60)
 
     global engine
-    async with index_lock:
-        if hasattr(engine.store, "clear"):
-            await asyncio.to_thread(engine.store.clear)
-        if hasattr(engine.store, "close"):
-            await asyncio.to_thread(engine.store.close)
+
+    def _do_reset(eng: RagEngine) -> RagEngine:
+        if hasattr(eng.store, "clear"):
+            eng.store.clear()
+        if hasattr(eng.store, "close"):
+            eng.store.close()
         fresh = RagEngine()
-        await asyncio.to_thread(fresh.save)
-        engine = fresh
+        fresh.save()
+        return fresh
+
+    async with _acquire_index_lock("reset"):
+        engine = await _run_worker_shielded("reset", _do_reset, engine)
     return {"status": "reset"}
 
 
@@ -347,7 +610,29 @@ def run_eval(request: Request, dataset: str = "eval.jsonl", k: int = Query(defau
         raise HTTPException(status_code=409, detail="Index is empty. Ingest documents first.")
     cases = load_cases(path)
     report = evaluate(Retriever(engine.store, engine.embedder), cases, k=k)
-    return report.as_dict() | {"per_case": report.per_case}
+    indexed_docs = {c.doc_id for c in engine.store.chunks()}
+    expected_docs = {doc_id for case in cases if case.answerable for doc_id in case.relevant_doc_ids}
+    matched_docs = expected_docs & indexed_docs
+    missing_docs = sorted(expected_docs - indexed_docs)
+    coverage = round(len(matched_docs) / len(expected_docs), 4) if expected_docs else 1.0
+    warning = None
+    if expected_docs and not matched_docs:
+        warning = (
+            f"None of the {len(expected_docs)} expected ground-truth document(s) for '{dataset}' "
+            "are currently indexed. Metrics are 0 because this dataset has no labels matching the "
+            "uploaded documents."
+        )
+    elif missing_docs:
+        warning = (
+            f"{len(missing_docs)} of {len(expected_docs)} expected ground-truth document(s) for "
+            f"'{dataset}' are missing from the current index."
+        )
+    return report.as_dict() | {
+        "per_case": report.per_case,
+        "ground_truth_coverage": coverage,
+        "missing_expected_docs": missing_docs,
+        "warning": warning,
+    }
 
 
 @app.post("/query/stream")
