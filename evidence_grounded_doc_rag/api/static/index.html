@@ -52,8 +52,9 @@
       <span style="color:var(--muted)">or</span>
       <input type="file" id="fileInput" multiple accept=".txt,.md,.html,.htm,.pdf,.docx">
       <button id="uploadBtn" class="ghost">Upload</button>
+      <button id="resetBtn" class="ghost">Reset index</button>
+      <input type="text" id="adminKey" placeholder="Admin key (needed if ADMIN_KEY is set)" style="max-width:280px">
     </div>
-    <div class="status">Public demo uses a shared index: uploaded documents are searchable by anyone visiting this app.</div>
     <div class="status" id="ingestStatus"></div>
   </div>
 
@@ -91,26 +92,26 @@
 <script>
 const $ = id => document.getElementById(id);
 
-const ingestControls = ['loadSample', 'fileInput', 'uploadBtn'];
+// Ingest and reset need X-Admin-Key when the server has ADMIN_KEY set.
+const adminHeaders = () => ({ 'X-Admin-Key': $('adminKey').value });
+const ingestControls = ['loadSample', 'fileInput', 'uploadBtn', 'resetBtn'];
+let ingestLocked = false;
+let chunksIndexed = null;
 
-function setIngestBusy(busy) {
-  for (const id of ingestControls) $(id).disabled = busy;
+// Locked (GET /health ingest_locked): visitors cannot change the shared index. The
+// controls stay disabled until an admin key is typed, instead of failing with an error.
+function applyIngestLock() {
+  const disabled = ingestLocked && !$('adminKey').value;
+  for (const id of ingestControls) $(id).disabled = disabled;
+  if (ingestLocked && !$('ingestStatus').textContent) {
+    $('ingestStatus').textContent = chunksIndexed === 0
+      ? 'Ingestion is locked on this deployment and no documents are indexed yet. Enter ADMIN_KEY to upload or seed documents.'
+      : 'Ingestion is locked on the public demo: the sample corpus is preloaded, ' +
+        'so go straight to Ask. Run Evidence Intelligence locally to index your own documents.';
+    $('ingestStatus').className = 'status locked';
+  }
 }
-
-async function refreshHealth() {
-  try {
-    const h = await api('/health');
-    const names = { HashingEmbedder: 'offline hashing embedder', FastEmbedEmbedder: 'local embedding model', OpenAIEmbedder: 'OpenAI embeddings' };
-    let info = 'Running on the ' + (names[h.embedder] || h.embedder) + (h.embedding_model ? ` (${h.embedding_model})` : '');
-    info += h.llm_provider === 'groq' ? ' · Groq LLM active' : ' · offline extractive mode';
-    if (h.storage_backend) info += ` · store: ${h.storage_backend}`;
-    if (typeof h.chunks_indexed === 'number') info += ` · ${h.chunks_indexed} chunk(s)`;
-    info += h.abstain_threshold !== null ? ` · refuses below retrieval confidence ${h.abstain_threshold}` : ' · abstention off';
-    if (h.reader) info += ` · reader ${h.reader.split('/').pop()} checks each answer (threshold ${h.reader_threshold})`;
-    $('engineInfo').textContent = info;
-    if (h.embedder !== 'HashingEmbedder') $('mode').value = 'vector';
-  } catch (_) {}
-}
+$('adminKey').addEventListener('input', applyIngestLock);
 
 async function api(path, opts = {}, timeoutMs = 120000) {
   const controller = new AbortController();
@@ -133,17 +134,15 @@ async function api(path, opts = {}, timeoutMs = 120000) {
 $('loadSample').onclick = async () => {
   $('ingestStatus').textContent = 'Loading sample corpus…';
   $('ingestStatus').className = 'status';
-  setIngestBusy(true);
+  for (const id of ingestControls) $(id).disabled = true;
   try {
-    const r = await api('/ingest/sample', { method: 'POST' });
-    const dup = r.skipped_duplicates ? ` (${r.skipped_duplicates} already indexed)` : '';
-    $('ingestStatus').textContent = `Indexed ${r.files_indexed} sample file(s)${dup} → ${r.chunks_indexed} total chunks.`;
-    await refreshHealth();
+    const r = await api('/ingest/sample', { method: 'POST', headers: adminHeaders() });
+    $('ingestStatus').textContent = `Indexed ${r.files_indexed} file(s) → ${r.chunks_indexed} chunks.`;
   } catch (e) {
     $('ingestStatus').textContent = 'Error: ' + e.message;
     $('ingestStatus').className = 'status err';
   } finally {
-    setIngestBusy(false);
+    applyIngestLock();
   }
 };
 
@@ -154,18 +153,39 @@ $('uploadBtn').onclick = async () => {
   for (const f of files) fd.append('files', f);
   $('ingestStatus').textContent = 'Uploading + indexing…';
   $('ingestStatus').className = 'status';
-  setIngestBusy(true);
+  for (const id of ingestControls) $(id).disabled = true;
   try {
-    const r = await api('/ingest/upload', { method: 'POST', body: fd }, 300000);
+    const r = await api('/ingest/upload', { method: 'POST', body: fd, headers: adminHeaders() }, 300000);
     const dup = r.skipped_duplicates ? ` (${r.skipped_duplicates} unchanged duplicate skipped)` : '';
     $('ingestStatus').textContent = `Indexed ${r.files_indexed} file(s)${dup} → ${r.chunks_indexed} total chunks.`;
-    await refreshHealth();
   } catch (e) {
     $('ingestStatus').textContent = 'Error: ' + e.message;
     $('ingestStatus').className = 'status err';
   } finally {
-    setIngestBusy(false);
+    applyIngestLock();
   }
+};
+
+$('resetBtn').onclick = async () => {
+  for (const id of ingestControls) $(id).disabled = true;
+  try {
+    await api('/reset', { method: 'POST', headers: adminHeaders() });
+  } catch (e) {
+    $('ingestStatus').textContent = 'Error: ' + e.message;
+    $('ingestStatus').className = 'status err';
+    return;
+  } finally {
+    applyIngestLock();
+  }
+  $('ingestStatus').textContent = 'Index cleared.';
+  $('ingestStatus').className = 'status';
+  $('answer').textContent = 'Answer will appear here.';
+  $('citations').innerHTML = '';
+  $('citationDetail').style.display = 'none';
+  $('citationDetail').textContent = '';
+  $('confidence').textContent = '';
+  $('metrics').innerHTML = '';
+  $('evalStatus').textContent = '';
 };
 
 $('askBtn').onclick = async () => {
@@ -217,7 +237,20 @@ $('askBtn').onclick = async () => {
 };
 
 // Say which embedder is live; real embedders rank best in vector mode (see README benchmarks).
-refreshHealth();
+api('/health').then(h => {
+  const names = { HashingEmbedder: 'offline hashing embedder', FastEmbedEmbedder: 'local embedding model', OpenAIEmbedder: 'OpenAI embeddings' };
+  let info = 'Running on the ' + (names[h.embedder] || h.embedder) + (h.embedding_model ? ` (${h.embedding_model})` : '');
+  info += h.llm_provider === 'groq' ? ' · Groq LLM active' : ' · offline extractive mode';
+  if (h.storage_backend) info += ` · store: ${h.storage_backend}`;
+  if (typeof h.chunks_indexed === 'number') info += ` · ${h.chunks_indexed} chunk(s)`;
+  info += h.abstain_threshold !== null ? ` · refuses below retrieval confidence ${h.abstain_threshold}` : ' · abstention off';
+  if (h.reader) info += ` · reader ${h.reader.split('/').pop()} checks each answer (threshold ${h.reader_threshold})`;
+  $('engineInfo').textContent = info;
+  if (h.embedder !== 'HashingEmbedder') $('mode').value = 'vector';
+  chunksIndexed = typeof h.chunks_indexed === 'number' ? h.chunks_indexed : null;
+  ingestLocked = Boolean(h.ingest_locked);
+  applyIngestLock();
+}).catch(() => {});
 
 $('question').addEventListener('keydown', e => { if (e.key === 'Enter') $('askBtn').click(); });
 

@@ -32,7 +32,7 @@ Configure these in the **Render Dashboard → Environment** (do not upload `.env
 | `GROQ_API_KEY` | Your Groq API key (`gsk_...`) | Yes (for LLM answers; omit for offline extractive mode) |
 | `GROQ_BASE_URL` | `https://api.groq.com/openai/v1` | Yes |
 | `GROQ_CHAT_MODEL` | e.g. `llama-3.1-8b-instant` or `llama-3.3-70b-versatile` | Yes (with `GROQ_API_KEY`) |
-| `ADMIN_KEY` | Strong random secret protecting `/reset` and direct JSON `/ingest` | Strongly recommended |
+| `ADMIN_KEY` | Strong random secret protecting `/ingest`, `/ingest/upload`, `/ingest/sample`, `/reset` | Strongly recommended |
 | `LUMEN_EMBEDDER` | `fastembed` | Yes (or `hashing` for minimal memory) |
 | `LUMEN_STORE` | `memory` (or `pgvector` with managed Postgres) | Yes |
 | `LUMEN_SEED_SAMPLE` | `"1"` to seed the 7 sample docs when empty, or `"0"` to start empty | Optional |
@@ -43,8 +43,8 @@ Configure these in the **Render Dashboard → Environment** (do not upload `.env
 ### Important Security Behavior in Production
 
 When `APP_ENV=production` or `RENDER` is set:
-- **Public visitor operations**: `POST /ingest/upload` (file upload), `POST /ingest/sample` (idempotent sample seeding), `POST /query`, `POST /query/stream`, and `GET /eval` are open to public visitors without authentication (guarded by rate limits, file-size/count caps, and content validation). Visitors share a single index—do not treat uploaded documents as private.
-- **Protected administrative operations**: `/reset` and direct bulk JSON `/ingest` require the `X-Admin-Key` header when `ADMIN_KEY` is configured (`401` on mismatch, rate-limited after repeated failures), or lock automatically with `403` when `ADMIN_KEY` is left blank in production.
+- If `ADMIN_KEY` is configured, all mutating endpoints (`/ingest`, `/ingest/upload`, `/ingest/sample`, `/reset`) require the `X-Admin-Key` header (`401` on mismatch, rate-limited after repeated failures).
+- If `ADMIN_KEY` is left blank in production, mutating endpoints automatically lock with `403` so public visitors cannot overwrite the shared index.
 
 ---
 

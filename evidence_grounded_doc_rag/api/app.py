@@ -143,14 +143,7 @@ async def _run_worker_shielded(op_name: str, fn, *args):
 def _load_sample_docs() -> list[dict]:
     """Parse the bundled sample corpus (blocking)."""
     files = sorted(p for p in _SAMPLE_DIR.iterdir() if p.suffix.lower() in _LOADERS)
-    docs = []
-    for p in files:
-        doc = load_file(p)
-        doc.setdefault("metadata", {})["ingest_fingerprint"] = (
-            f"sample:{doc['id']}:120:20:{int(settings.contextual)}"
-        )
-        docs.append(doc)
-    return docs
+    return [load_file(p) for p in files]
 
 
 @asynccontextmanager
@@ -206,20 +199,15 @@ _MAX_DOCS_PER_REQUEST = 100
 
 
 def ingest_locked() -> bool:
-    """Public file upload and sample loading are enabled without an admin key."""
-    return False
-
-
-def reset_locked() -> bool:
-    """True when destructive/admin routes (/reset, /ingest) require ADMIN_KEY or are locked."""
+    """True when the demo UI cannot ingest without a key: ADMIN_KEY set, or hosted."""
     return bool(settings.admin_key) or settings.hosted
 
 
 def admin_denial(provided: str) -> int | None:
-    """Status code that refuses a protected administrative mutation, or None to allow it.
+    """Status code that refuses an index mutation, or None to allow it.
 
     ADMIN_KEY set: the caller must send it (401 otherwise). Not set: refused when
-    hosted (403, so a public deployment is never left open to resets), allowed locally.
+    hosted (403, so a public deployment is never left open), allowed for local use.
     """
     admin_key = settings.admin_key
     if admin_key:
@@ -228,7 +216,7 @@ def admin_denial(provided: str) -> int | None:
 
 
 def require_admin(request: Request) -> None:
-    """Dependency guarding administrative routes (/reset, /ingest)."""
+    """Dependency guarding every route that mutates the index."""
     status = admin_denial(request.headers.get("x-admin-key", ""))
     if status == 401:
         # Throttle key guessing: failed attempts share one bucket per client.
@@ -237,7 +225,7 @@ def require_admin(request: Request) -> None:
     if status == 403:
         raise HTTPException(
             status_code=403,
-            detail="Administrative operation is locked on the public demo (no ADMIN_KEY configured).",
+            detail="Ingestion is locked on the public demo (no ADMIN_KEY configured).",
         )
 
 
@@ -296,10 +284,8 @@ def health() -> dict:
         "abstain_threshold": settings.abstain_threshold,
         "reader": settings.reader_model or None,
         "reader_threshold": settings.reader_threshold if settings.reader_model else None,
-        # Public file upload is enabled; reset and direct /ingest remain admin-protected.
+        # True when the demo UI cannot ingest or reset (ADMIN_KEY set, or hosted without one).
         "ingest_locked": ingest_locked(),
-        "reset_locked": reset_locked(),
-        "public_upload_enabled": True,
         "chunks_indexed": len(engine.store),
     }
 
@@ -338,31 +324,8 @@ async def query(req: QueryRequest, request: Request) -> dict:
     }
 
 
-def _validate_upload_content(data: bytes, filename: str, suffix: str) -> None:
-    """Validate basic file signatures instead of trusting filenames or MIME types alone."""
-    safe_name = Path(filename).name or "upload"
-    if not data:
-        raise HTTPException(status_code=400, detail=f"Uploaded file {safe_name} is empty.")
-    if suffix == ".pdf" and b"%PDF-" not in data[:1024]:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid PDF content in {safe_name}: missing %PDF- header.",
-        )
-    if suffix == ".docx" and data[:4] != b"PK\x03\x04":
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid DOCX content in {safe_name}.",
-        )
-    if suffix in {".txt", ".md", ".html", ".htm"} and b"\x00" in data:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Binary content is not allowed for {safe_name}.",
-        )
-
-
 def _load_upload(data: bytes, filename: str, suffix: str) -> dict:
     """Parse one uploaded file into a document (blocking, Windows-safe temp file)."""
-    _validate_upload_content(data, filename, suffix)
     t0 = time.perf_counter()
     _logger.info("upload_extract_started suffix=%s bytes=%d", suffix, len(data))
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
@@ -490,7 +453,7 @@ async def _read_bounded(f: UploadFile, limit: int) -> bytes:
     return b"".join(parts)
 
 
-@app.post("/ingest/upload")
+@app.post("/ingest/upload", dependencies=[Depends(require_admin)])
 async def ingest_upload(
     request: Request, files: list[UploadFile], chunk_size: int = 120, overlap: int = 20
 ) -> dict:
@@ -599,34 +562,15 @@ async def ingest_upload(
     return {"files_indexed": len(new_docs), "skipped_duplicates": skipped, "chunks_indexed": total}
 
 
-@app.post("/ingest/sample")
+@app.post("/ingest/sample", dependencies=[Depends(require_admin)])
 async def ingest_sample(request: Request) -> dict:
     enforce(request, "ingest", limit=10, window_s=60)
     if not _SAMPLE_DIR.is_dir():
         raise HTTPException(status_code=404, detail="Bundled sample corpus not found.")
     docs = await asyncio.to_thread(_load_sample_docs)
     async with _acquire_index_lock("ingest_sample"):
-        eng = engine
-        existing_fps = {
-            c.metadata.get("ingest_fingerprint")
-            for c in eng.store.chunks()
-            if c.metadata.get("ingest_fingerprint")
-        }
-        existing_doc_ids = {c.doc_id for c in eng.store.chunks()}
-        new_docs = [
-            d
-            for d in docs
-            if d["metadata"].get("ingest_fingerprint") not in existing_fps
-            and d["id"] not in existing_doc_ids
-        ]
-        skipped = len(docs) - len(new_docs)
-        if new_docs:
-            total = await _run_worker_shielded(
-                "ingest_sample", _index_documents, eng, new_docs, 120, 20
-            )
-        else:
-            total = len(eng.store)
-    return {"files_indexed": len(new_docs), "skipped_duplicates": skipped, "chunks_indexed": total}
+        total = await _run_worker_shielded("ingest_sample", _index_documents, engine, docs, 120, 20)
+    return {"files_indexed": len(docs), "chunks_indexed": total}
 
 
 @app.post("/reset", dependencies=[Depends(require_admin)])

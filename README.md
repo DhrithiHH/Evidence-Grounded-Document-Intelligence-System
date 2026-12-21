@@ -6,7 +6,7 @@
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi&logoColor=white)
 ![Embeddings](https://img.shields.io/badge/Embeddings-BAAI%2Fbge--small--en--v1.5-4B5563)
 ![LLM](https://img.shields.io/badge/LLM-Groq%20OpenAI--Compatible-F55036)
-
+![License: MIT](https://img.shields.io/badge/License-MIT-green)
 
 - **Repository:** [github.com/DhrithiHH/Evidence-Grounded-Document-Intelligence-System](https://github.com/DhrithiHH/Evidence-Grounded-Document-Intelligence-System)
 - **Hosted Demo URL:** Not configured in the repository (`render.yaml` Blueprint is included for native Render Web Service deployment; live service URL depends on the deployer's Render account).
@@ -62,7 +62,7 @@ Conventional RAG tutorials wire a vector store to a chat completion endpoint and
 - Multi-format file upload (`POST /ingest/upload`), JSON document ingestion (`POST /ingest`), bundled sample corpus seeding (`POST /ingest/sample`), and CLI directory ingestion (`evidence-intelligence ingest`).
 - Streaming upload size enforcement (`_read_bounded`, default 10 MB per file, max 20 files per request) and extension allowlist (`_LOADERS`: `.txt`, `.md`, `.html`, `.htm`, `.pdf`, `.docx`, `.pptx`).
 - SHA-256 content + chunking-parameter deduplication (`ingest_fingerprint`) on `/ingest/upload` to skip exact re-uploads without clobbering modified files of the same name.
-- Atomic persistence of accepted upload files to `APP_DATA_DIR/uploads`, with public file uploads (`POST /ingest/upload`) and idempotent sample seeding (`POST /ingest/sample`) enabled for demo visitors while keeping destructive index resets (`POST /reset`) and raw JSON bulk ingestion (`POST /ingest`) protected by `ADMIN_KEY`.
+- Atomic persistence of accepted upload files to `APP_DATA_DIR/uploads` and optional admin protection (`X-Admin-Key` via `ADMIN_KEY`, automatically locked with `403` in hosted/production mode if `ADMIN_KEY` is unset).
 
 ### Document Processing
 - Pure-Python loaders: stdlib `html.parser` for HTML, `pypdf` (`[pdf]`) with per-page text extraction (`metadata["pages"]`), `python-docx` (`[docx]`), and optional layout-aware `docling` (`LUMEN_DOCLING=1`, `[docling]`).
@@ -319,8 +319,8 @@ Interactive Swagger documentation is available at `/docs` (`openapi.json`).
 | `GET` | `/health` | Public | — | Service health, embedder, Groq state, chunk count, lock status |
 | `GET` | `/stats` | Public | — | Current `chunks_indexed` and `embedding_dim` |
 | `POST` | `/ingest` | Admin* | `10 / 60s` | Ingest JSON documents (`IngestRequest`) |
-| `POST` | `/ingest/upload` | Public | `10 / 60s` | Upload multipart files (`.txt`, `.md`, `.html`, `.pdf`, `.docx`, `.pptx`) |
-| `POST` | `/ingest/sample` | Public | `10 / 60s` | Idempotently index the 7 bundled sample docs under `data/docs/` |
+| `POST` | `/ingest/upload` | Admin* | `10 / 60s` | Upload multipart files (`.txt`, `.md`, `.html`, `.pdf`, `.docx`, `.pptx`) |
+| `POST` | `/ingest/sample` | Admin* | `10 / 60s` | Index the 7 bundled sample docs under `data/docs/` |
 | `POST` | `/reset` | Admin* | `5 / 60s` | Clear the active index and persist an empty store |
 | `POST` | `/query` | Public | `30 / 60s` | Retrieve evidence and return grounded answer + citations |
 | `POST` | `/query/stream` | Public | `30 / 60s` | Stream answer tokens + final citations over SSE |
@@ -345,8 +345,6 @@ Interactive Swagger documentation is available at `/docs` (`openapi.json`).
   "reader": null,
   "reader_threshold": null,
   "ingest_locked": false,
-  "reset_locked": true,
-  "public_upload_enabled": true,
   "chunks_indexed": 27
 }
 ```
@@ -358,7 +356,7 @@ Interactive Swagger documentation is available at `/docs` (`openapi.json`).
   ```json
   { "files_indexed": 1, "skipped_duplicates": 0, "chunks_indexed": 39 }
   ```
-- **Errors:** `400` (empty file list, unsupported extension, invalid file header/content, parse failure, no extractable text), `413` (exceeds `LUMEN_MAX_UPLOAD_BYTES` or `LUMEN_MAX_UPLOAD_FILES`), `422` (invalid `chunk_size`/`overlap`), `429` (rate limit).
+- **Errors:** `400` (empty file list, unsupported extension, parse failure, no extractable text), `401`/`403` (admin auth), `413` (exceeds `LUMEN_MAX_UPLOAD_BYTES` or `LUMEN_MAX_UPLOAD_FILES`), `422` (invalid `chunk_size`/`overlap`), `429` (rate limit).
 
 #### `POST /query`
 - **Body:**
@@ -406,13 +404,9 @@ Interactive Swagger documentation is available at `/docs` (`openapi.json`).
 # Check health
 curl http://127.0.0.1:8000/health
 
-# Upload a PDF publicly (no admin key needed)
+# Upload a PDF (include -H "X-Admin-Key: <key>" if ADMIN_KEY is set)
 curl -X POST http://127.0.0.1:8000/ingest/upload \
   -F "files=@/path/to/handbook.pdf"
-
-# Admin-only index reset
-curl -X POST http://127.0.0.1:8000/reset \
-  -H "X-Admin-Key: <ADMIN_KEY>"
 
 # Query with hybrid retrieval
 curl -X POST http://127.0.0.1:8000/query \
@@ -661,7 +655,6 @@ All settings are loaded in `evidence_grounded_doc_rag/config.py`.
 - Enter manually in Render Dashboard (`sync: false` in `render.yaml`): `GROQ_API_KEY`, `GROQ_CHAT_MODEL`, and `ADMIN_KEY` (if `ADMIN_KEY` is omitted in production, mutating endpoints lock automatically with `403`).
 
 ### Storage Behavior & Deployment Limitations
-- **Shared public index:** All visitors querying or uploading through the public demo share a single index (`engine.store`). Documents uploaded by one visitor can be retrieved by another visitor and influence answers alongside any loaded sample documents. Uploaded files in this mode are not private or user-isolated.
 - **Render without a Persistent Disk (Ephemeral Filesystem):** Uploaded files and `./data/index` **do not survive redeploys or instance restarts**. With `LUMEN_SEED_SAMPLE=1`, restarts re-seed the 7 bundled policy documents cleanly.
 - **Render Persistent Disk (Single Instance):** Mount a disk at `/var/data` and set `APP_DATA_DIR=/var/data` and `LUMEN_INDEX_DIR=/var/data/index`. Only run **one** Uvicorn worker/instance (`--workers 1`), because `VectorStore` and `ratelimit.py` live in process memory.
 - **Managed PostgreSQL (`pgvector`):** Install `.[embed,pdf,pgvector]`, enable `CREATE EXTENSION IF NOT EXISTS vector;`, and set `LUMEN_STORE=pgvector` + `LUMEN_PG_DSN`. Note that `PgVectorStore` persists chunks/vectors durably in Postgres, but `ratelimit.py` remains per-process and uploaded file copies still target `APP_DATA_DIR/uploads`.
